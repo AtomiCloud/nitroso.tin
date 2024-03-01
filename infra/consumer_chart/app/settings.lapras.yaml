@@ -23,7 +23,7 @@ auth:
     descopeAccessKey: ""
 
 enricher:
-  email: xxluna001@gmail.com
+  email: owner-contact@example.invalid
 
 buyer:
   scheme: http
