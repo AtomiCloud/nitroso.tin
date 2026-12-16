@@ -1,6 +1,9 @@
 package buyer
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMatchesConflict(t *testing.T) {
 	// mirror the deployed config (config/app + infra/consumer_chart settings.yaml)
@@ -67,5 +70,21 @@ func TestRevertPatternMatchesWalletInsufficient(t *testing.T) {
 	}
 	if matchesConflict(patterns, []string{"Not enough seat for onward trip."}) {
 		t.Fatal("revert pattern must not match an out-of-seats error")
+	}
+}
+
+func TestBuyErrorsNeverCarryKtmbMessageContent(t *testing.T) {
+	const fakePassport = "X9999999Z"
+	msgs := []string{"Duplicated passport number for onward trip : " + fakePassport + "."}
+	for _, e := range []error{
+		&ConflictError{Messages: msgs},
+		&RevertError{Messages: msgs, UserData: "ud-secret", BookingData: "bd-secret"},
+	} {
+		s := e.Error()
+		for _, banned := range []string{fakePassport, "Duplicated", "ud-secret", "bd-secret"} {
+			if strings.Contains(s, banned) {
+				t.Fatalf("%T.Error() leaked %q: %q", e, banned, s)
+			}
+		}
 	}
 }

@@ -1,6 +1,8 @@
 package ktmb
 
 import (
+	"bytes"
+	"strings"
 	"context"
 	"errors"
 	"net/http"
@@ -47,5 +49,28 @@ func TestSendWithContextHonorsCancellation(t *testing.T) {
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context deadline", err)
+	}
+}
+
+func TestHTTPFailureLogsAndErrorOmitUpstreamBody(t *testing.T) {
+	const secret = "X9999999Z"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"messages":["Duplicated passport number for onward trip : ` + secret + `."]}`))
+	}))
+	defer server.Close()
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	client := NewHttp[map[string]string, map[string]string](HttpConfig{Url: server.URL, Header: map[string]string{}, logger: &logger, client: server.Client()})
+	_, err := client.SendWith(http.MethodPost, "x", map[string]string{"a": "b"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(logs.String(), secret) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("upstream body leaked. logs=%q err=%q", logs.String(), err.Error())
+	}
+	var statusErr *HttpStatusError
+	if !errors.As(err, &statusErr) || !strings.Contains(statusErr.Body, secret) {
+		t.Fatal("typed error must still carry the body for callers that classify it")
 	}
 }
