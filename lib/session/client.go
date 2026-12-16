@@ -1,9 +1,9 @@
 package session
 
 import (
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
@@ -74,8 +74,8 @@ func (s *Session) Login(ctx context.Context, email, password string) (string, er
 		return "", err
 	}
 	if !login.Status {
-		s.logger.Error().Strs("errors", login.Messages).Msg("Failed to login")
-		return "", errors.New(strings.Join(login.Messages, ", "))
+		s.logger.Error().Int("messageCount", len(login.Messages)).Msg("Failed to login")
+		return "", errors.New("KTMB login rejected: " + redact.Messages(login.Messages))
 	}
 	l.Info().Msg("Successfully logged in. Encrypting login session token...")
 	token := login.Data.UserData

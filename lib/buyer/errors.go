@@ -1,6 +1,7 @@
 package buyer
 
 import (
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"fmt"
 	"strings"
 )
@@ -14,7 +15,7 @@ type ConflictError struct {
 }
 
 func (e *ConflictError) Error() string {
-	return fmt.Sprintf("ktmb conflict (duplicate passenger): %+v", e.Messages)
+	return fmt.Sprintf("ktmb conflict (duplicate passenger): %s", redact.Messages(e.Messages))
 }
 
 // RevertError marks a KTMB buy that failed for a transient reason that captured
@@ -30,7 +31,7 @@ type RevertError struct {
 }
 
 func (e *RevertError) Error() string {
-	return fmt.Sprintf("ktmb transient failure (revert to pending): %+v", e.Messages)
+	return fmt.Sprintf("ktmb transient failure (revert to pending): %s", redact.Messages(e.Messages))
 }
 
 // PurchasedError marks a purchase that SUCCEEDED on KTMB (payment captured,

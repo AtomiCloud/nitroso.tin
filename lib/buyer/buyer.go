@@ -1,6 +1,7 @@
 package buyer
 
 import (
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"fmt"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmb"
 	"github.com/rs/zerolog"
@@ -47,8 +48,8 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 	}
 
 	if !start.Status {
-		e := fmt.Errorf("failed to start booking process: %+v", start.Messages)
-		c.logger.Error().Err(e).Strs("errors", start.Messages).Msg("Failed to start booking process")
+		e := fmt.Errorf("failed to start booking process: %s", redact.Messages(start.Messages))
+		c.logger.Error().Err(e).Int("messageCount", len(start.Messages)).Msg("Failed to start booking process")
 		return PurchaseResult{}, e
 	}
 
@@ -58,7 +59,7 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 
 	if len(start.Data.Passengers) == 0 {
 		// pre-payment: no money moved yet, so a plain error (retry) is safe
-		e := fmt.Errorf("book start response carries no passengers: %+v", start.Messages)
+		e := fmt.Errorf("book start response carries no passengers: %s", redact.Messages(start.Messages))
 		c.logger.Error().Err(e).Msg("Malformed book start response")
 		return PurchaseResult{}, e
 	}
@@ -95,11 +96,11 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 	if !passenger.Status {
 		if matchesConflict(c.conflictPatterns, passenger.Messages) {
 			e := &ConflictError{Messages: passenger.Messages}
-			c.logger.Error().Err(e).Strs("errors", passenger.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Passenger conflict detected (duplicate passport)")
+			c.logger.Error().Err(e).Int("messageCount", len(passenger.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Passenger conflict detected (duplicate passport)")
 			return PurchaseResult{}, e
 		}
-		e := fmt.Errorf("failed to set passenger: %+v", passenger.Messages)
-		c.logger.Error().Err(e).Strs("errors", passenger.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to set passenger")
+		e := fmt.Errorf("failed to set passenger: %s", redact.Messages(passenger.Messages))
+		c.logger.Error().Err(e).Int("messageCount", len(passenger.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to set passenger")
 		return PurchaseResult{}, e
 	}
 
@@ -118,11 +119,11 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 	if !pay.Status {
 		if matchesConflict(c.revertPatterns, pay.Messages) {
 			e := &RevertError{Messages: pay.Messages, UserData: ud2, BookingData: bd2}
-			c.logger.Warn().Err(e).Strs("errors", pay.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Transient pay failure with no ticket bought (revertable)")
+			c.logger.Warn().Err(e).Int("messageCount", len(pay.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Transient pay failure with no ticket bought (revertable)")
 			return PurchaseResult{}, e
 		}
-		e := fmt.Errorf("failed to pay: %+v", pay.Messages)
-		c.logger.Error().Err(e).Strs("errors", pay.Messages).Msg("Failed to pay")
+		e := fmt.Errorf("failed to pay: %s", redact.Messages(pay.Messages))
+		c.logger.Error().Err(e).Int("messageCount", len(pay.Messages)).Msg("Failed to pay")
 		return PurchaseResult{}, e
 	}
 
@@ -138,8 +139,8 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 		return PurchaseResult{}, err
 	}
 	if !complete.Status {
-		e := fmt.Errorf("failed to complete: %+v", complete.Messages)
-		c.logger.Error().Err(e).Strs("errors", complete.Messages).Msg("Failed to complete")
+		e := fmt.Errorf("failed to complete: %s", redact.Messages(complete.Messages))
+		c.logger.Error().Err(e).Int("messageCount", len(complete.Messages)).Msg("Failed to complete")
 		return PurchaseResult{}, e
 	}
 

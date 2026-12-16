@@ -243,7 +243,7 @@ func main() {
 					responseString := string(body)
 					state.Logger.Info().
 						Int("status", completed.StatusCode).
-						Str("response", responseString).
+						Int("responseBytes", len(responseString)).
 						Msg("Completed")
 					return nil
 				},
@@ -273,7 +273,7 @@ func main() {
 					if e != nil {
 						state.Logger.Err(e).Msg("failed to decrypt")
 					}
-					state.Logger.Info().Any("find", find).Msg("decrypted")
+					state.Logger.Info().Any("find", enricher.StoreToPublic(find)).Msg("decrypted")
 					return nil
 				},
 			},
