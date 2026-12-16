@@ -164,7 +164,7 @@ func (c *Client) popChecks(ctx context.Context, out chan<- checkRequest) {
 		err := c.streamRedis.QueuePop(ctx, tracer, c.config.CheckQueueName, func(ctx context.Context, message json.RawMessage) error {
 			var req checkRequest
 			if e := json.Unmarshal(message, &req); e != nil || req.CheckId == uuid.Nil || req.BookingId == uuid.Nil {
-				c.logger.Error().Ctx(ctx).Err(e).Str("message", string(message)).Msg("Malformed KTMB check request, dropping")
+				c.logger.Error().Ctx(ctx).Err(e).Int("messageBytes", len(message)).Msg("Malformed KTMB check request, dropping")
 				return nil
 			}
 			select {

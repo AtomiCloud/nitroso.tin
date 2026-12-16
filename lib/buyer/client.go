@@ -213,7 +213,7 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 	er := json.Unmarshal(content, &data)
 	if er != nil {
 		c.logger.Error().Err(er).
-			Str("content", string(content)).
+			Int("contentBytes", len(content)).
 			Msg("Failed to decode response from CDC endpoint")
 		return er
 	}
