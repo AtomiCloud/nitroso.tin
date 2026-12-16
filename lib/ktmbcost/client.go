@@ -1,11 +1,11 @@
 package ktmbcost
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"io"
 	"net/http"
 	"strings"
@@ -63,14 +63,14 @@ type Summary struct {
 }
 
 type Client struct {
-	zinc      zincClient
-	ktmb      ticketClient
-	session   sessionProvider
-	logger    *zerolog.Logger
-	email     string
-	password  string
-	options   Options
-	sleep     func(context.Context, time.Duration) error
+	zinc     zincClient
+	ktmb     ticketClient
+	session  sessionProvider
+	logger   *zerolog.Logger
+	email    string
+	password string
+	options  Options
+	sleep    func(context.Context, time.Duration) error
 }
 
 func New(zincClient zincClient, ktmbClient ticketClient, session sessionProvider, logger *zerolog.Logger, email, password string, options Options) *Client {

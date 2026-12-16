@@ -1,12 +1,12 @@
 package prober
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"sync"
 	"time"
 

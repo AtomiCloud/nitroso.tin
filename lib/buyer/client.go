@@ -1,7 +1,6 @@
 package buyer
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/lib"
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
 	"github.com/AtomiCloud/nitroso-tin/lib/otelredis"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"github.com/AtomiCloud/nitroso-tin/lib/reserver"
 	"github.com/AtomiCloud/nitroso-tin/lib/walletlow"
 	"github.com/AtomiCloud/nitroso-tin/lib/zinc"

@@ -2,11 +2,11 @@ package ktmb
 
 import (
 	"bytes"
-	"strings"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
