@@ -1,8 +1,8 @@
 package buyer
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"strings"
 )
 

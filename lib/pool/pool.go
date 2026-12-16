@@ -1,9 +1,9 @@
 package pool
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"errors"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"strings"
 
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"

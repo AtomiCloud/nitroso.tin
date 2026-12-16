@@ -1,9 +1,9 @@
 package buyer
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"fmt"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmb"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"github.com/rs/zerolog"
 	"strings"
 	"time"

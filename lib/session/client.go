@@ -1,9 +1,9 @@
 package session
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"errors"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"time"
 
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"

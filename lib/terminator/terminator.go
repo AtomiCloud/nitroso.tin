@@ -1,9 +1,9 @@
 package terminator
 
 import (
-	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"context"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"io"
 	"net/http"
 	"strings"
