@@ -6,47 +6,48 @@ A Chart to deploy Golang Microservice
 
 ## Values
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| affinity | object | `{}` |  |
-| appSettings | object | `{}` |  |
-| autoscaling | object | `{}` |  |
-| configMountPath | string | `"/app/config"` |  |
-| cronjob.activeDeadlineSeconds | int | `0` |  |
-| cronjob.backoffLimit | int | `0` |  |
-| cronjob.concurrencyPolicy | string | `"Forbid"` |  |
-| cronjob.enabled | bool | `false` |  |
-| cronjob.failedJobsHistoryLimit | int | `3` |  |
-| cronjob.schedule | string | `"30 19 * * *"` |  |
-| cronjob.startingDeadlineSeconds | int | `3600` |  |
-| cronjob.successfulJobsHistoryLimit | int | `3` |  |
-| cronjob.timeZone | string | `""` |  |
-| env[0].name | string | `"POD_NAME"` |  |
-| env[0].valueFrom.fieldRef.fieldPath | string | `"metadata.name"` |  |
-| fullnameOverride | string | `""` |  |
-| image.pullPolicy | string | `"IfNotPresent"` |  |
-| image.repository | string | `"golang-chart"` |  |
-| image.tag | string | `""` |  |
-| imagePullSecrets | list | `[]` |  |
-| jobRbac.annotations | object | `{}` |  |
-| jobRbac.create | bool | `false` |  |
-| nameOverride | string | `""` |  |
-| nodeSelector | object | `{}` |  |
-| podAnnotations | object | `{}` |  |
-| podSecurityContext | object | `{}` |  |
-| replicaCount | int | `1` |  |
-| resources | object | `{}` |  |
-| securityContext | object | `{}` |  |
-| serviceAccount.annotations | object | `{}` |  |
-| serviceAccount.create | bool | `false` |  |
-| serviceAccount.name | string | `""` |  |
-| serviceTree.landscape | string | `"lapras"` |  |
-| serviceTree.module | string | `"consumer"` |  |
-| serviceTree.platform | string | `"nitroso"` |  |
-| serviceTree.service | string | `"tin"` |  |
-| stateful | bool | `false` |  |
-| tolerations | list | `[]` |  |
-| topologySpreadConstraints | object | `{}` |  |
+| Key                                 | Type   | Default           | Description |
+| ----------------------------------- | ------ | ----------------- | ----------- |
+| affinity                            | object | `{}`              |             |
+| appSettings                         | object | `{}`              |             |
+| autoscaling                         | object | `{}`              |             |
+| configMountPath                     | string | `"/app/config"`   |             |
+| cronjob.activeDeadlineSeconds       | int    | `0`               |             |
+| cronjob.backoffLimit                | int    | `0`               |             |
+| cronjob.concurrencyPolicy           | string | `"Forbid"`        |             |
+| cronjob.enabled                     | bool   | `false`           |             |
+| cronjob.failedJobsHistoryLimit      | int    | `3`               |             |
+| cronjob.schedule                    | string | `"30 19 * * *"`   |             |
+| cronjob.startingDeadlineSeconds     | int    | `3600`            |             |
+| cronjob.successfulJobsHistoryLimit  | int    | `3`               |             |
+| cronjob.timeZone                    | string | `""`              |             |
+| env[0].name                         | string | `"POD_NAME"`      |             |
+| env[0].valueFrom.fieldRef.fieldPath | string | `"metadata.name"` |             |
+| fullnameOverride                    | string | `""`              |             |
+| image.pullPolicy                    | string | `"IfNotPresent"`  |             |
+| image.repository                    | string | `"golang-chart"`  |             |
+| image.tag                           | string | `""`              |             |
+| imagePullSecrets                    | list   | `[]`              |             |
+| jobRbac.annotations                 | object | `{}`              |             |
+| jobRbac.create                      | bool   | `false`           |             |
+| nameOverride                        | string | `""`              |             |
+| nodeSelector                        | object | `{}`              |             |
+| podAnnotations                      | object | `{}`              |             |
+| podSecurityContext                  | object | `{}`              |             |
+| replicaCount                        | int    | `1`               |             |
+| resources                           | object | `{}`              |             |
+| securityContext                     | object | `{}`              |             |
+| serviceAccount.annotations          | object | `{}`              |             |
+| serviceAccount.create               | bool   | `false`           |             |
+| serviceAccount.name                 | string | `""`              |             |
+| serviceTree.landscape               | string | `"lapras"`        |             |
+| serviceTree.module                  | string | `"consumer"`      |             |
+| serviceTree.platform                | string | `"nitroso"`       |             |
+| serviceTree.service                 | string | `"tin"`           |             |
+| stateful                            | bool   | `false`           |             |
+| tolerations                         | list   | `[]`              |             |
+| topologySpreadConstraints           | object | `{}`              |             |
 
-----------------------------------------------
+---
+
 Autogenerated from chart metadata using [helm-docs v1.11.2](https://github.com/norwoodj/helm-docs/releases/v1.11.2)

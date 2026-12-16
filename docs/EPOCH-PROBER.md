@@ -361,7 +361,7 @@ loop until deadline or holds == needed:
   `prober.dryRun: true` remains set. Inspect the spawned `tin-prober-*` Job logs for
   `Unclassified KTMB Reserve response` entries and the per-slot tallies. For privacy,
   KTMB `messages` and response bodies are **no longer logged** — those entries carry only
-  `messageCount` / `bodyBytes`, so use them to see *how often* a response goes unclassified,
+  `messageCount` / `bodyBytes`, so use them to see _how often_ a response goes unclassified,
   and capture the exact wording out-of-band (reproduce the probe against KTMB from a
   scratch client with a throwaway/test account, never from production logs) before
   tightening the response patterns and enabling queue pushes.

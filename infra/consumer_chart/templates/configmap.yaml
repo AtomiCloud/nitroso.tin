@@ -1,9 +1,9 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "golang-chart.fullname-with-suffix" (dict "arg" "config" "root" .) }}
-  labels: {{- include "golang-chart.labels" . | nindent 4 }}
-  annotations: {{- include "golang-chart.annotations" . | nindent 4 }}
+  name: { { include "golang-chart.fullname-with-suffix" (dict "arg" "config" "root" .) } }
+  labels: { { - include "golang-chart.labels" . | nindent 4 } }
+  annotations: { { - include "golang-chart.annotations" . | nindent 4 } }
 data:
   settings.yaml: |
     {{- $pathBase := printf "%ssettings.yaml" "app/" -}}
