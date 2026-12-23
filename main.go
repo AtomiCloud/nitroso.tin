@@ -158,6 +158,21 @@ func main() {
 				Action: state.Enricher,
 			},
 			{
+				Name:   "ktmb-limit-test",
+				Usage:  "holds seats of a nearly empty train for some seconds to measure KTMB's session limit; never pays, never on production",
+				Action: state.KtmbLimitTest,
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "test", Required: true, Usage: "balance, limit or burst"},
+					&cli.StringFlag{Name: "account", Required: true, Usage: "the enricher account of this environment"},
+					&cli.StringFlag{Name: "dir", Value: "JToW"},
+					&cli.StringFlag{Name: "date", Usage: "yyyy-mm-dd, at least 3 days ahead"},
+					&cli.StringFlag{Name: "time", Usage: "hh:mm"},
+					&cli.Int64Flag{Name: "min-seats", Value: 100},
+					&cli.IntFlag{Name: "rounds", Value: 3},
+					&cli.IntFlag{Name: "calls", Value: 350},
+				},
+			},
+			{
 				Name:   "loginer",
 				Action: state.Loginer,
 			},
