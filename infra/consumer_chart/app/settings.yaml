@@ -137,6 +137,15 @@ reserver:
   maintenanceConcurrency: 50
   normalAttempts: 3
   maintenanceAttempts: 15
+  # new engine: a win stops the tries of every pod once each booking has a seat, a seat too many goes back
+  # to KTMB at once, no seat change is skipped. The first burst stays the same. See docs/RESERVER-AB.md
+  stopAfterWin: false
+  # compare the engines (needs stopAfterWin): newPods = only these pods use the new one,
+  # blockMinutes = all pods change engine together by the clock. Not both.
+  experiment:
+    newPods: []
+    blockMinutes: 0
+    seed: a
 
 enricher:
   group: enricher
