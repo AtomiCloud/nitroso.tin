@@ -186,6 +186,8 @@ poller:
   minGenerationSeconds: 55
   pollee:
     namespace: 'nitroso'
+    # CPU limit of each pollee pod; the whole node ('4', '2') is best, below it the kernel stops a busy pod
+    cpuLimit: '1000m'
     image: ''
     version: ''
     secretRef: ''
