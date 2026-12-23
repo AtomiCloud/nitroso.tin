@@ -162,7 +162,7 @@ func main() {
 				Usage:  "holds seats of a nearly empty train for some seconds to measure KTMB's session limit; never pays, never on production",
 				Action: state.KtmbLimitTest,
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "test", Required: true, Usage: "balance, limit or burst"},
+					&cli.StringFlag{Name: "test", Required: true, Usage: "balance, limit, burst or lastseat"},
 					&cli.StringFlag{Name: "account", Required: true, Usage: "the enricher account of this environment"},
 					&cli.StringFlag{Name: "dir", Value: "JToW"},
 					&cli.StringFlag{Name: "date", Usage: "yyyy-mm-dd, at least 3 days ahead"},

@@ -40,6 +40,7 @@ func (f *fakeApi) ReserveContext(_ context.Context, _, _, _, _ string) (res ktmb
 	}
 	if f.running+len(f.held) >= f.limit {
 		f.mu.Unlock()
+		time.Sleep(time.Millisecond)
 		res.Messages = []string{fmt.Sprintf("You have exceeded maximum booking session. Please complete your pending bookings. (%d)", f.limit)}
 		return res, nil
 	}
@@ -124,6 +125,43 @@ func TestItStopsAndGivesEverythingBack(t *testing.T) {
 			if say == "timeout" && !strings.Contains(out, "HOLDS MAY BE LEFT") {
 				t.Errorf("%s: no warning about calls without an answer", name)
 			}
+		}
+	}
+}
+
+func TestLastSeat(t *testing.T) {
+	defer func(d time.Duration) { SeatWait = d }(SeatWait)
+	SeatWait = 100 * time.Millisecond
+	for name, tc := range map[string]struct {
+		free   int64
+		hidden bool // a cancelled seat never shows again
+		rounds int
+		err    string
+	}{
+		"three rounds":             {free: 1, rounds: 3},
+		"two free seats":           {free: 2, err: "want exactly 1"},
+		"the seat stays invisible": {free: 1, hidden: true, err: "did not come back"},
+	} {
+		f := &fakeApi{limit: 1}
+		wasHeld := false
+		seats := func(context.Context) (int64, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			wasHeld = wasHeld || len(f.held) > 0
+			if tc.hidden && wasHeld {
+				return 0, nil
+			}
+			return tc.free - int64(len(f.held)), nil
+		}
+		out, err := run(f, func(c *Check) error { return c.LastSeat(context.Background(), max(tc.rounds, 1), seats) })
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%s: err %v, want '%s'", name, err, tc.err)
+		}
+		if len(f.held) != 0 {
+			t.Errorf("%s: %d holds left", name, len(f.held))
+		}
+		if n := strings.Count(out, `"weGotIt":true`); n != tc.rounds {
+			t.Errorf("%s: got the seat %d times, want %d: %s", name, n, tc.rounds, out)
 		}
 	}
 }

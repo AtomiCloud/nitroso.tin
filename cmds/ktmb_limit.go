@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 //	balance  login, print the wallet balance, logout
 //	limit    how many holds and running calls KTMB allows
 //	burst    two seats: 2 x calls at once against calls, then calls again after the first hold
+//	lastseat a train with exactly 1 free seat: hold it, cancel, and see how fast it comes back
 //
 // Every run gives its holds back and logs out at the end, also after SIGTERM.
 func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
@@ -27,7 +29,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	if test != "balance" && test != "limit" && test != "burst" {
+	if !slices.Contains([]string{"balance", "limit", "burst", "lastseat"}, test) {
 		return fmt.Errorf("unknown test '%s'", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
@@ -44,6 +46,8 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	warm := ktmb.WarmConfig{FastTls: true}
 	if test == "burst" {
 		warm.PoolSize = c.Int("calls") // like 50 warm connections in each of the 7 reservers
+	} else if test == "lastseat" {
+		warm.PoolSize, warm.FastTls = 50, cfg.FastTls // one reserver as it is today
 	}
 	k := ktmb.New(cfg.ApiUrl, cfg.AppUrl, cfg.RequestSignature, log, nil, warm)
 
@@ -71,26 +75,36 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 		return nil
 	}
 
-	train, err := findTrain(ctx, &k, user, c.String("dir"), c.String("date"), c.String("time"), c.Int64("min-seats"))
+	train, err := findTrain(ctx, &k, user, c.String("dir"), c.String("date"), c.String("time"))
 	if err != nil {
 		return err
+	}
+	if minSeats := c.Int64("min-seats"); test != "lastseat" && train.seats < minSeats {
+		return fmt.Errorf("only %d free seats, want %d: no customer may miss a seat because of the test", train.seats, minSeats)
 	}
 	log.Info().Str("dir", c.String("dir")).Str("date", c.String("date")).Str("time", c.String("time")).Int64("freeSeats", train.seats).Msg("Train")
 
 	check := ktmblimit.New(&k, ktmblimit.Train{UserData: user, AppInfo: ktmbAppInfo, SearchData: train.search, TripData: train.trip}, ktmblimit.RealPauses, log)
-	if test == "limit" {
+	seats := func(ctx context.Context) (int64, error) {
+		t, err := readTrain(ctx, &k, user, train.search, c.String("date"), c.String("time"))
+		return t.seats, err
+	}
+	switch test {
+	case "limit":
 		err = check.Limit(ctx)
-	} else {
-		// the warm pool fills in the background
-		time.Sleep(5 * time.Second)
+	case "burst":
+		time.Sleep(5 * time.Second) // the warm pool fills in the background
 		err = check.Burst(ctx, c.Int("rounds"), c.Int("calls"))
+	case "lastseat":
+		time.Sleep(5 * time.Second)
+		err = check.LastSeat(ctx, c.Int("rounds"), seats)
 	}
 
 	// Read back: KTMB has no list of holds, but the free seats of the train show them
-	if after, e := findTrain(context.WithoutCancel(ctx), &k, user, c.String("dir"), c.String("date"), c.String("time"), 0); e != nil {
+	if after, e := seats(context.WithoutCancel(ctx)); e != nil {
 		log.Error().Err(e).Msg("Could not read the train back")
 	} else {
-		log.Info().Int("ourHolds", check.Held()).Int64("freeSeatsBefore", train.seats).Int64("freeSeatsAfter", after.seats).Msg("Read back")
+		log.Info().Int("ourHolds", check.Held()).Int64("freeSeatsBefore", train.seats).Int64("freeSeatsAfter", after).Msg("Read back")
 	}
 	return err
 }
@@ -100,9 +114,8 @@ type freeTrain struct {
 	seats        int64
 }
 
-// findTrain wants a date as yyyy-mm-dd, at least 3 days ahead, and a train with many free seats:
-// no customer may miss a seat because of the test
-func findTrain(ctx context.Context, k *ktmb.Ktmb, user, dir, date, at string, minSeats int64) (freeTrain, error) {
+// findTrain wants a date as yyyy-mm-dd, at least 3 days ahead
+func findTrain(ctx context.Context, k *ktmb.Ktmb, user, dir, date, at string) (freeTrain, error) {
 	day, err := time.Parse("2006-01-02", date)
 	if err != nil {
 		return freeTrain{}, err
@@ -129,16 +142,18 @@ func findTrain(ctx context.Context, k *ktmb.Ktmb, user, dir, date, at string, mi
 	if err != nil || !search.Status {
 		return freeTrain{}, errors.Join(fmt.Errorf("search: %v", search.Messages), err)
 	}
-	trips, err := k.TripContext(ctx, user, midnight, search.Data.SearchData)
+	return readTrain(ctx, k, user, search.Data.SearchData, date, at)
+}
+
+// readTrain is the call the pollers repeat
+func readTrain(ctx context.Context, k *ktmb.Ktmb, user, search, date, at string) (freeTrain, error) {
+	trips, err := k.TripContext(ctx, user, date+"T00:00:00", search)
 	if err != nil || !trips.Status {
 		return freeTrain{}, errors.Join(fmt.Errorf("trips: %v", trips.Messages), err)
 	}
 	for _, t := range trips.Data.Trips {
 		if strings.Contains(t.DepartDateTime, "T"+at) {
-			if t.Seat < minSeats {
-				return freeTrain{}, fmt.Errorf("only %d free seats, want %d", t.Seat, minSeats)
-			}
-			return freeTrain{search: search.Data.SearchData, trip: t.TripData, seats: t.Seat}, nil
+			return freeTrain{search: search, trip: t.TripData, seats: t.Seat}, nil
 		}
 	}
 	return freeTrain{}, fmt.Errorf("no train at '%s'", at)
