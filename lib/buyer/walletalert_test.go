@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,6 +79,7 @@ func refuse(t *testing.T, c *Client) {
 	if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
 		t.Fatalf("revert must never error, got %v", err)
 	}
+	c.alertWG.Wait() // the owner alert runs in the background
 }
 
 func TestFirstRefusalEmailsOnce(t *testing.T) {
@@ -238,4 +240,73 @@ func TestNoRedisNeverPanicsOrCallsZinc(t *testing.T) {
 	if h.alerts.Load() != 0 {
 		t.Error("without redis there is no episode state, so no alert")
 	}
+}
+
+// the alert call blocks for 30 s: revert() (and so the next queue item) must not wait
+func TestRevertReturnsPromptlyWhileTheAlertCallBlocks(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1.0/Ops/ktmb-wallet-low" {
+			select {
+			case <-release:
+			case <-time.After(30 * time.Second):
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"recipients":1}`))
+	}))
+	h := &alertHarness{}
+	c := h.client(t)
+	zc, _ := zinc.NewClient(srv.URL)
+	c.zinc = zc
+	t.Cleanup(func() { close(release); c.alertWG.Wait(); srv.Close() })
+
+	start := time.Now()
+	if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
+		t.Fatalf("revert must never error, got %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("revert waited %v for the alert call, want < 1s", d)
+	}
+}
+
+// a panic in the alert path never reaches revert() or kills the process
+func TestAlertPanicNeverReachesRevert(t *testing.T) {
+	h := &alertHarness{}
+	c := h.client(t)
+	// a request editor that panics only on the alert call
+	zc, _ := zinc.NewClient(c.zinc.Server, zinc.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
+		if strings.HasSuffix(req.URL.Path, "/Ops/ktmb-wallet-low") {
+			panic("boom in the alert path")
+		}
+		return nil
+	}))
+	c.zinc = zc
+	if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
+		t.Fatalf("revert must never error, got %v", err)
+	}
+	c.alertWG.Wait()
+}
+
+// the alert outlives the message: a cancelled message context must not abort it
+func TestAlertSurvivesACancelledMessageContext(t *testing.T) {
+	h := &alertHarness{}
+	c := h.client(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.notifyWalletLowAsync(ctx)
+	cancel()
+	c.alertWG.Wait()
+	if got := h.alerts.Load(); got != 1 {
+		t.Errorf("alerts = %d, want 1 even though the message context was cancelled", got)
+	}
+}
+
+func TestZincErrorNeverReachesRevertResult(t *testing.T) {
+	h := &alertHarness{}
+	h.alertStatus.Store(http.StatusInternalServerError)
+	c := h.client(t)
+	if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
+		t.Fatalf("revert must never error on a zinc 500, got %v", err)
+	}
+	c.alertWG.Wait()
 }
