@@ -3,6 +3,7 @@ package ktmb
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"sync/atomic"
 	"time"
@@ -35,8 +36,9 @@ func (f *fastTLS) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 		return f.handshake(ctx, network, addr, nil)
 	}
 	conn, err := f.handshake(ctx, network, addr, fastCurves)
-	if err == nil || ctx.Err() != nil {
-		return conn, err
+	var refused *handshakeError
+	if err == nil || ctx.Err() != nil || !errors.As(err, &refused) {
+		return conn, err // a failed TCP connect says nothing about the curves
 	}
 	conn, second := f.handshake(ctx, network, addr, nil)
 	if second != nil {
@@ -47,6 +49,11 @@ func (f *fastTLS) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 	}
 	return conn, nil
 }
+
+// handshakeError: the TCP connection was there, the TLS handshake failed
+type handshakeError struct{ error }
+
+func (e *handshakeError) Unwrap() error { return e.error }
 
 func (f *fastTLS) handshake(ctx context.Context, network, addr string, curves []tls.CurveID) (net.Conn, error) {
 	raw, err := f.dial(ctx, network, addr)
@@ -72,7 +79,7 @@ func (f *fastTLS) handshake(ctx context.Context, network, addr string, curves []
 	defer cancel()
 	if err = conn.HandshakeContext(hctx); err != nil {
 		_ = raw.Close()
-		return nil, err
+		return nil, &handshakeError{err}
 	}
 	return conn, nil
 }

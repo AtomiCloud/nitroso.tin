@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,26 @@ func TestFastTLSStillChecksTheCertificateAndTheVersion(t *testing.T) {
 		if _, err := client.Get(old.URL); err == nil {
 			t.Error("TLS 1.1 was accepted")
 		}
+	}
+}
+
+func TestAFailedConnectDoesNotTurnTheShortListOff(t *testing.T) {
+	s := newTLSServer(t, nil, false)
+	f, client := fastClient(s, true)
+	dial, dials := f.dial, 0
+	f.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials++; dials == 1 {
+			return nil, errors.New("connection refused")
+		}
+		return dial(ctx, network, addr)
+	}
+	if _, err := client.Get(s.URL); err == nil || dials != 1 {
+		t.Errorf("err %v after %d connects, want the error of the first one", err, dials)
+	}
+	if res, err := client.Get(s.URL); err != nil || s.short.Load() != 1 || f.refused.Load() {
+		t.Errorf("err %v, short %d, refused %v: want the short list again", err, s.short.Load(), f.refused.Load())
+	} else {
+		_ = res.Body.Close()
 	}
 }
 
