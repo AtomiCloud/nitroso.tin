@@ -276,9 +276,24 @@ func (c *Check) limit(ctx context.Context, atOnce bool) (err error) {
 	return nil
 }
 
-// Burst runs test 2: two seats with 2 x n calls at once, or with n calls and n more after the first hold.
+// BurstMaxHolds: as soon as a burst gives us more holds than this, we stop and look
+const BurstMaxHolds = 3
+
+// Burst runs test 2: two seats with 2 x n calls at once, or with n calls and n more after the
+// first hold. It goes up to n in steps, one round each, and only goes on after a good step.
 func (c *Check) Burst(ctx context.Context, rounds, n int) (err error) {
 	defer func() { err = errors.Join(err, c.CancelAll(ctx)) }()
+	for _, step := range []int{25, 100} {
+		if step < n {
+			if err := c.bursts(ctx, "step", 1, step); err != nil {
+				return err
+			}
+		}
+	}
+	return c.bursts(ctx, "burst", rounds, n)
+}
+
+func (c *Check) bursts(ctx context.Context, name string, rounds, n int) error {
 	for round := 1; round <= rounds; round++ {
 		arms := []string{"all at once", "half, then half"}
 		if rand.Intn(2) == 1 {
@@ -299,7 +314,7 @@ func (c *Check) Burst(ctx context.Context, rounds, n int) (err error) {
 			}
 			slices.Sort(held)
 			slices.Sort(refused)
-			line := c.log.Info().Str("test", "burst").Int("round", round).Str("arm", arm).Int("calls", len(answers)).Any("answers", count(answers))
+			line := c.log.Info().Str("test", name).Int("round", round).Str("arm", arm).Int("calls", len(answers)).Any("answers", count(answers))
 			for i, h := range held {
 				line = line.Int64(fmt.Sprintf("hold%dMs", i+1), h.Milliseconds())
 			}
@@ -307,7 +322,7 @@ func (c *Check) Burst(ctx context.Context, rounds, n int) (err error) {
 				line = line.Int64("refusalP50Ms", refused[len(refused)/2].Milliseconds()).Int64("refusalMaxMs", refused[len(refused)-1].Milliseconds())
 			}
 			line.Msg("RESULT")
-			if len(held) > MaxHolds {
+			if len(held) > BurstMaxHolds {
 				return fmt.Errorf("%w: KTMB gave us %d holds", ErrStop, len(held))
 			}
 			if err := bad(answers...); err != nil {

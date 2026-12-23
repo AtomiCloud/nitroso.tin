@@ -31,9 +31,8 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	// only the reviewed tests; limit, burst and lastseat follow
-	if !slices.Contains([]string{"balance", "holds"}, test) {
-		return fmt.Errorf("test '%s' is not cleared", test)
+	if !slices.Contains([]string{"balance", "holds", "limit", "burst", "lastseat"}, test) {
+		return fmt.Errorf("unknown test '%s'", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
 	if account.Email == "" || account.Email != c.String("account") {
@@ -59,11 +58,18 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 
 	warm := ktmb.WarmConfig{FastTls: true}
 	if test == "burst" {
-		warm.PoolSize = c.Int("calls") // like 50 warm connections in each of the 7 reservers
+		// a warm connection for every call: otherwise "all at once" has to open the second half first
+		warm.PoolSize, warm.Fill = 2*c.Int("calls"), true
 	} else if test == "lastseat" {
 		warm.PoolSize, warm.FastTls = 50, cfg.FastTls // one reserver as it is today
 	}
-	k := ktmb.New(cfg.ApiUrl, cfg.AppUrl, cfg.RequestSignature, log, nil, warm)
+	apiUrl := cfg.ApiUrl
+	if test == "burst" {
+		apiUrl = cfg.AppUrl // warm only the host of Reserve: 700 connections, as many as production has in all
+	}
+	k := ktmb.New(apiUrl, cfg.AppUrl, cfg.RequestSignature, log, nil, warm)
+
+	k.ApiUrl = cfg.ApiUrl
 
 	login, err := k.Login(account.Email, account.Password)
 	if err != nil {

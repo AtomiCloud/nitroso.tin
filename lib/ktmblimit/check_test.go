@@ -123,6 +123,27 @@ func TestBurstStopsWhenKtmbGivesTooManyHolds(t *testing.T) {
 	}
 }
 
+func TestBurstGoesUpInSteps(t *testing.T) {
+	f := &fakeApi{limit: 3}
+	out, err := run(f, func(c *Check) error { return c.Burst(context.Background(), 2, 120) })
+	if err != nil || len(f.held) != 0 {
+		t.Fatalf("err %v, %d holds left", err, len(f.held))
+	}
+	if f.calls != 2*50+2*200+2*2*240 {
+		t.Errorf("%d calls", f.calls)
+	}
+	first, second, last := strings.Index(out, `"calls":50`), strings.Index(out, `"calls":200`), strings.Index(out, `"calls":240`)
+	if first < 0 || second < first || last < second {
+		t.Errorf("wrong order: %s", out)
+	}
+	// too many holds in the first step: the bigger ones are never sent
+	f = &fakeApi{limit: 4}
+	_, err = run(f, func(c *Check) error { return c.Burst(context.Background(), 2, 120) })
+	if !errors.Is(err, ErrStop) || len(f.held) != 0 || f.calls > 50 {
+		t.Errorf("err %v, %d holds left, %d calls", err, len(f.held), f.calls)
+	}
+}
+
 func TestBurst(t *testing.T) {
 	f := &fakeApi{limit: 3}
 	out, err := run(f, func(c *Check) error { return c.Burst(context.Background(), 2, 20) })
