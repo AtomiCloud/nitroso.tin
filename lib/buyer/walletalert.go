@@ -15,6 +15,29 @@ import (
 // walletAlertTimeout bounds the one zinc call that emails the owner
 var walletAlertTimeout = 10 * time.Second
 
+// walletAlertTotalTimeout bounds the whole background alert: the Redis calls plus the zinc call
+var walletAlertTotalTimeout = 20 * time.Second
+
+// notifyWalletLowAsync runs notifyWalletLow in its own goroutine, detached from
+// the queue message (it outlives the message's cancellation, with its own
+// timeout) so the buy loop never waits for it. A panic inside is recovered and
+// logged; nothing is returned.
+func (c *Client) notifyWalletLowAsync(ctx context.Context) {
+	dctx := context.WithoutCancel(ctx)
+	c.alertWG.Add(1)
+	go func() {
+		defer c.alertWG.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				c.logger.Error().Ctx(dctx).Interface("panic", r).Msg("Panic in the KTMB wallet-low alert (ignored, buying is not affected)")
+			}
+		}()
+		tctx, cancel := context.WithTimeout(dctx, walletAlertTotalTimeout)
+		defer cancel()
+		c.notifyWalletLow(tctx)
+	}()
+}
+
 // notifyWalletLow tells zinc (which emails the owner) ONCE per episode. An
 // episode is the wallet-low flag: up until the hold time after the latest
 // refusal. Only the first refusal while no episode is running sends; paid

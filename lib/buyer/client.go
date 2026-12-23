@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -41,6 +42,8 @@ type Client struct {
 	recoverEncr      encryptor.Encryptor[lib.RecoverDto]
 	// releaseFn overrides releasing a KTMB reservation (tests only); nil = KTMB
 	releaseFn func(userData, bookingData string) error
+	// alertWG tracks in-flight background owner alerts (tests wait on it)
+	alertWG sync.WaitGroup
 }
 
 var baseDelay = 1 * time.Second
@@ -350,8 +353,9 @@ func (c *Client) completeOnce(ctx context.Context, id openapi_types.UUID, bookin
 func (c *Client) revert(ctx context.Context, id openapi_types.UUID, latest, original ktmbTokens) error {
 	c.releaseLatest(ctx, latest, original)
 	c.markWalletLow(ctx)
-	// after the booking is recycled: email the owners once per episode (best effort)
-	defer c.notifyWalletLow(ctx)
+	// email the owner once per episode in the BACKGROUND: a slow or failing alert
+	// call must never delay the next queue item or change this result
+	c.notifyWalletLowAsync(ctx)
 
 	// exactly ONE force-revert, never retried: force skips zinc's age guard,
 	// so a re-sent (or late-arriving) copy could land after this booking was
