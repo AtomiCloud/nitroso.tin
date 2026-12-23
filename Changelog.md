@@ -1,3 +1,16 @@
+## [1.62.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.61.1...v1.62.0) (2026-12-23)
+
+
+### ✨ Features ✨
+
+* **reserver:** log how long a new main Redis connection takes ([7fc896f](https://github.com/AtomiCloud/nitroso.tin/commit/7fc896f58e329390a651285448653e439d61eac9))
+* **reserver:** new engine that stops after a win, off by default ([7155cd1](https://github.com/AtomiCloud/nitroso.tin/commit/7155cd176b4d569fd32d2bb3e96b2f7d408e5465))
+
+
+### 🐛 Bug Fixes 🐛
+
+* **reserver:** hold the 100 ms Redis limit with TLS, log the engine ([a4208e3](https://github.com/AtomiCloud/nitroso.tin/commit/a4208e3b722faa59dbc5c12728ac50ee3a5e61f6))
+
 ## [1.61.1](https://github.com/AtomiCloud/nitroso.tin/compare/v1.61.0...v1.61.1) (2026-12-23)
 
 
