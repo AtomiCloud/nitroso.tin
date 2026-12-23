@@ -173,7 +173,8 @@ func (c *Client) loop(ctx context.Context) (bool, error) {
 			c.logger.Error().Err(e).Msg("Failed to decrypt reserver emitted signal")
 			return e
 		}
-		c.logger.Info().Any("reserveDto", reserveDto).Ctx(ctx).Msg("Reserver emitted signal decrypted")
+		// never log the whole DTO: UserData is the live KTMB session token
+		c.logger.Info().Ctx(ctx).Str("date", reserveDto.Date).Str("time", reserveDto.Time).Str("dir", reserveDto.Direction).Msg("Reserver emitted signal decrypted")
 		er := c.buy(ctx, reserveDto.Direction, reserveDto.Date, reserveDto.Time, reserveDto.UserData, reserveDto.BookingData)
 		if er != nil {
 			c.logger.Error().Err(er).Str("date", reserveDto.Date).Str("time", reserveDto.Time).Str("dir", reserveDto.Direction).Msg("Failed to buy")
