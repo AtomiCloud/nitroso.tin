@@ -1,3 +1,17 @@
+## [1.61.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.60.0...v1.61.0) (2026-12-23)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **auth:** lock the cached Descope token pair; test hung-Redis single alert ([9fad13d](https://github.com/AtomiCloud/nitroso.tin/commit/9fad13da2dfa7729fe05b9d5409097e268a5c45c))
+* **buyer:** one background alert at a time, clean shutdown ([508f5f2](https://github.com/AtomiCloud/nitroso.tin/commit/508f5f26f16b700ff34691e730a78fc4ce16466f))
+* **buyer:** send the wallet-low owner alert in the background ([f60ce93](https://github.com/AtomiCloud/nitroso.tin/commit/f60ce938fe33fd6bf3ce4c9e1ed78c491b4c300f))
+
+
+### 🧪 Tests 🧪
+
+* **buyer:** wait out earlier alert goroutines; assert exchange count in auth race test ([071b647](https://github.com/AtomiCloud/nitroso.tin/commit/071b647fe83d50563b8e584da84732e7e83c8996))
+
 ## [1.60.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.59.3...v1.60.0) (2026-12-23)
 
 
