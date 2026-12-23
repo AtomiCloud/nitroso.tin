@@ -2,6 +2,7 @@ package reserver
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -205,6 +206,30 @@ func TestAWinStopsTheTriesOfEveryPod(t *testing.T) {
 }
 
 // The burst before the first win is the same in both engines.
+// The control group of the experiment: stopAfterWin is on, but this pod runs the old engine.
+func TestAnOldPodInTheExperimentWorksAsToday(t *testing.T) {
+	mr, k := miniredis.RunT(t), newFakeKtmb(t, 1)
+	r := startReserver(t, k, mr, 1, true)
+	cfg := config.ReserverConfig{Group: "r-0", StopAfterWin: true, Experiment: config.ExperimentConfig{NewPods: []string{"r-6"}}}
+	if err := r.client.WithWins(r.wins, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// another pod has won the only needed seat
+	if !NewWins(redis.NewClient(&redis.Options{Addr: mr.Addr()}), r.client.logger).AddIfNeeded(context.Background(), testSlot, "other", 1) {
+		t.Fatal("the first win counts as spare")
+	}
+	eventually(t, "the pod knows of the win", func() bool { return r.wins.Open(context.Background(), testSlot) == 1 })
+	if r.client.enough(context.Background(), armOld, testDir, testDate, testTime) {
+		t.Error("the old engine stops after a win")
+	}
+	if err := r.reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, cancelled := k.counts(); cancelled != 0 {
+		t.Error("the old engine gave a seat back")
+	}
+}
+
 func TestTheFirstBurstIsWholeInBothEngines(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		mr, k := miniredis.RunT(t), newFakeKtmb(t, 0)
@@ -420,15 +445,17 @@ func TestWins(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer ln.Close()
-		w := NewWins(redis.NewClient(&redis.Options{Addr: ln.Addr().String()}), &logger)
-		w.watch(testSlot)
-		start := time.Now()
-		for i := 0; i < 50; i++ {
-			w.Open(ctx, testSlot)
-			w.AddIfNeeded(ctx, testSlot, "a", 9)
-		}
-		if d := time.Since(start); d > 5*winsTimeout {
-			t.Errorf("100 calls took %v", d)
+		for name, tlsConfig := range map[string]*tls.Config{"plain": nil, "TLS": {InsecureSkipVerify: true}} {
+			w := NewWins(redis.NewClient(&redis.Options{Addr: ln.Addr().String(), TLSConfig: tlsConfig}), &logger)
+			w.watch(testSlot)
+			start := time.Now()
+			for i := 0; i < 50; i++ {
+				w.Open(ctx, testSlot)
+				w.AddIfNeeded(ctx, testSlot, "a", 9)
+			}
+			if d := time.Since(start); d > 5*winsTimeout {
+				t.Errorf("%s: 100 calls took %v", name, d)
+			}
 		}
 	})
 }

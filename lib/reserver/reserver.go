@@ -97,6 +97,8 @@ func (c *Client) WithWins(w *Wins, cfg config.ReserverConfig) error {
 		return err
 	}
 	c.wins, c.arm = w, arm
+	// a typo in newPods would leave every pod on the old engine: this line shows it
+	c.logger.Info().Str("pod", cfg.Group).Str("arm", arm(time.Now())).Any("experiment", cfg.Experiment).Msg("Reserver engine")
 	return nil
 }
 
@@ -173,16 +175,15 @@ func (c *Client) Start(ctx context.Context) error {
 			}
 
 			prevLatest := normalizer[diff.Direction][diff.Date][diffTime]
-			if prevLatest != nil {
-				// if the latest diff is less than 500ms ago, skip
-				if arm == armOld && now.Sub(prevLatest.Instant) < time.Millisecond*600 {
-					// update the latest diff
-					normalizer[diff.Direction][diff.Date][diffTime] = &newDiff
-					continue
-				}
+			repeat := prevLatest != nil && now.Sub(prevLatest.Instant) < time.Millisecond*600
+			if repeat && arm == armOld {
+				// if the latest diff is less than 600ms ago, skip, but update the latest diff
+				normalizer[diff.Direction][diff.Date][diffTime] = &newDiff
+				continue
 			}
 
-			c.logger.Info().Str("arm", arm).Any("diff", diff).Any("newDiff", newDiff).Msg("Diff received")
+			// repeat: a burst that only the new engine sends. The A/B test counts its wins apart.
+			c.logger.Info().Str("arm", arm).Bool("repeat", repeat).Any("diff", diff).Any("newDiff", newDiff).Msg("Diff received")
 
 			// update the latest diff
 			normalizer[diff.Direction][diff.Date][diffTime] = &newDiff
