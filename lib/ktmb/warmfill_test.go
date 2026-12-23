@@ -70,6 +70,18 @@ func TestABurstFindsAWarmConnectionForEachCall(t *testing.T) {
 	}
 }
 
+// The pool is full when the start goes on, not some time later.
+func TestThePoolIsFullBeforeTheReserverStarts(t *testing.T) {
+	s, opened := newPoolServer(t, 3*time.Millisecond)
+	logger := zerolog.Nop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startWarmPool(ctx, newWarmer(s, 50).client, newDNSCache(&logger), s.URL, s.URL, WarmConfig{PoolSize: 50, Fill: true}, &logger)
+	if got := opened.Load(); got != 50 {
+		t.Errorf("%d of 50 connections are open when the start goes on", got)
+	}
+}
+
 // A KTMB that takes connections but never answers, or that is not there, must not
 // keep a pod from starting.
 func TestADeadKtmbHoldsTheStartUpOnlyBriefly(t *testing.T) {
