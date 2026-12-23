@@ -273,9 +273,6 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 		}
 	}
 
-	// Pay worked: the wallet can pay, so the next refusal is a new episode
-	c.rearmWalletAlert(ctx)
-
 	err = c.completeWithZinc(ctx, data.Id, purchase.BookingNo, purchase.TicketNo, purchase.KtmbAmount, purchase.KtmbCurrency, purchase.PDF)
 	if err != nil {
 		// the ticket is bought and paid for; losing this item would strand it —
@@ -428,15 +425,21 @@ func forceRevert(_ context.Context, req *http.Request) error {
 // defaultWalletLowHold applies when Buyer.WalletLowHoldMinutes is unset
 const defaultWalletLowHold = 60 * time.Minute
 
+// walletLowHold is how long the wallet-low flag (and so an alert episode) outlives the latest refusal
+func (c *Client) walletLowHold() time.Duration {
+	ttl := time.Duration(c.buyerCfg.WalletLowHoldMinutes) * time.Minute
+	if ttl <= 0 {
+		ttl = defaultWalletLowHold
+	}
+	return ttl
+}
+
 // markWalletLow raises/refreshes the shared hold flag; best effort
 func (c *Client) markWalletLow(ctx context.Context) {
 	if c.mainRedis == nil || c.mainRedis.Client == nil {
 		return
 	}
-	ttl := time.Duration(c.buyerCfg.WalletLowHoldMinutes) * time.Minute
-	if ttl <= 0 {
-		ttl = defaultWalletLowHold
-	}
+	ttl := c.walletLowHold()
 	if err := walletlow.Mark(ctx, c.mainRedis.Client, ttl, time.Now()); err != nil {
 		c.logger.Error().Ctx(ctx).Err(err).Msg("Failed to raise the KTMB wallet-low hold flag")
 		return

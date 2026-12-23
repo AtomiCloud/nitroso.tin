@@ -3,6 +3,7 @@ package buyer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 type alertHarness struct {
 	alerts      atomic.Int32
 	alertStatus atomic.Int32 // answer of the alert endpoint
+	nobody      atomic.Bool  // zinc reports recipients 0 (no alert user set)
 	mr          *miniredis.Miniredis
 }
 
@@ -41,7 +43,11 @@ func (h *alertHarness) client(t *testing.T) *Client {
 				t.Errorf("alert body must carry firstRefusalAt, got %v", b)
 			}
 			w.WriteHeader(int(h.alertStatus.Load()))
-			_, _ = w.Write([]byte(`{"recipients":2}`))
+			n := 1
+			if h.nobody.Load() {
+				n = 0
+			}
+			_, _ = fmt.Fprintf(w, `{"recipients":%d}`, n)
 		case r.Method == http.MethodPost:
 			w.WriteHeader(http.StatusOK) // revert
 			_, _ = w.Write([]byte(`{}`))
@@ -62,7 +68,7 @@ func (h *alertHarness) client(t *testing.T) *Client {
 		zinc:      zc,
 		logger:    &l,
 		mainRedis: &otelredis.OtelRedis{Client: rc},
-		buyerCfg:  config.BuyerConfig{ParkRetries: 2, WalletLowHoldMinutes: 30},
+		buyerCfg:  config.BuyerConfig{ParkRetries: 2, WalletLowHoldMinutes: 60},
 		releaseFn: func(_, _ string) error { return nil },
 	}
 }
@@ -74,18 +80,18 @@ func refuse(t *testing.T, c *Client) {
 	}
 }
 
-func TestFirstRefusalEmailsOwnersOnce(t *testing.T) {
+func TestFirstRefusalEmailsOnce(t *testing.T) {
 	h := &alertHarness{}
 	c := h.client(t)
 	refuse(t, c)
 	if got := h.alerts.Load(); got != 1 {
 		t.Fatalf("first refusal: %d alerts, want 1", got)
 	}
-	if !h.mr.Exists(walletlow.NotifiedKey) {
-		t.Error("the episode must be marked notified")
+	if v, _ := h.mr.Get(walletlow.NotifiedKey); v != "sent" {
+		t.Errorf("after a 200 the episode must be marked sent, got %q", v)
 	}
-	if ttl := h.mr.TTL(walletlow.NotifiedKey); ttl != walletlow.NotifiedTTL {
-		t.Errorf("notified TTL = %v, want the 7-day safety net", ttl)
+	if ttl := h.mr.TTL(walletlow.NotifiedKey); ttl != time.Hour {
+		t.Errorf("sent TTL = %v, want the 60-minute episode", ttl)
 	}
 	for i := 0; i < 5; i++ {
 		refuse(t, c)
@@ -95,45 +101,102 @@ func TestFirstRefusalEmailsOwnersOnce(t *testing.T) {
 	}
 }
 
-func TestSuccessThenRefusalNotifiesAgain(t *testing.T) {
+// today's outage: ~1,352 refusals (one every ~11 s) over hours with a few paid
+// tickets in between. A paid ticket touches nothing in tin, so it is just a gap
+// in the refusals; the episode must give ONE mail.
+func TestLongOutageWithSporadicPaidTicketsIsOneMail(t *testing.T) {
 	h := &alertHarness{}
 	c := h.client(t)
-	refuse(t, c)
-	c.rearmWalletAlert(context.Background()) // a Pay worked
-	if h.mr.Exists(walletlow.NotifiedKey) {
-		t.Fatal("a working Pay must re-arm the alert")
+	for i := 0; i < 8*60/5; i++ { // 8 h, a refusal every 5 min (gaps = paid tickets)
+		refuse(t, c)
+		h.mr.FastForward(5 * time.Minute)
 	}
-	refuse(t, c)
-	if got := h.alerts.Load(); got != 2 {
-		t.Errorf("refusal after a working Pay: %d alerts, want 2", got)
+	if got := h.alerts.Load(); got != 1 {
+		t.Errorf("8 h of refusals: %d alerts, want exactly 1", got)
 	}
 }
 
-func TestZincFailureRetriesLaterAtMostEvery5Minutes(t *testing.T) {
+func TestQuietHourThenRefusalIsANewEpisode(t *testing.T) {
 	h := &alertHarness{}
-	h.alertStatus.Store(http.StatusInternalServerError)
 	c := h.client(t)
 	refuse(t, c)
-	if h.mr.Exists(walletlow.NotifiedKey) {
-		t.Fatal("a failed alert must give the claim back")
+	h.mr.FastForward(61 * time.Minute)
+	refuse(t, c)
+	if got := h.alerts.Load(); got != 2 {
+		t.Errorf("a refusal after 61 quiet minutes: %d alerts, want 2", got)
 	}
-	// zinc is back, but the retry throttle holds for 5 minutes
-	h.alertStatus.Store(http.StatusOK)
+}
+
+func TestShortQuietStretchIsNotANewEpisode(t *testing.T) {
+	h := &alertHarness{}
+	c := h.client(t)
+	refuse(t, c)
+	h.mr.FastForward(59 * time.Minute)
 	refuse(t, c)
 	if got := h.alerts.Load(); got != 1 {
-		t.Fatalf("inside the 5-minute window: %d alerts, want only the failed one", got)
+		t.Errorf("a refusal after 59 quiet minutes: %d alerts, want still 1", got)
+	}
+	// that refusal extended the episode: 59 more quiet minutes is still the same one
+	h.mr.FastForward(59 * time.Minute)
+	refuse(t, c)
+	if got := h.alerts.Load(); got != 1 {
+		t.Errorf("episode must be extended by every refusal: %d alerts, want still 1", got)
+	}
+}
+
+// a pod killed mid-call leaves the claim and no 200: retried after 5 minutes
+func TestKilledCallIsRetriedAfterFiveMinutes(t *testing.T) {
+	h := &alertHarness{}
+	c := h.client(t)
+	if won, err := walletlow.ClaimNotify(context.Background(), c.mainRedis.Client); err != nil || !won {
+		t.Fatalf("setup claim = %v, %v", won, err)
+	}
+	refuse(t, c)
+	if got := h.alerts.Load(); got != 0 {
+		t.Fatalf("inside the claim window: %d alerts, want 0", got)
 	}
 	h.mr.FastForward(walletlow.NotifyRetry + time.Second)
 	refuse(t, c)
-	if got := h.alerts.Load(); got != 2 {
-		t.Fatalf("after 5 minutes: %d alerts, want a retry", got)
+	if got := h.alerts.Load(); got != 1 {
+		t.Errorf("after the claim lapsed: %d alerts, want a retry", got)
 	}
-	if !h.mr.Exists(walletlow.NotifiedKey) {
-		t.Error("the retry worked, the episode must be marked notified")
+}
+
+func TestZincErrorsNeverCrashAndRetryAtMostEvery5Minutes(t *testing.T) {
+	for _, status := range []int32{http.StatusInternalServerError, http.StatusNotFound} {
+		h := &alertHarness{}
+		h.alertStatus.Store(status)
+		c := h.client(t)
+		refuse(t, c)
+		if h.mr.Exists(walletlow.NotifiedKey) {
+			t.Fatalf("status %d: a failed alert must give the claim back", status)
+		}
+		// zinc is back, but the retry throttle holds for 5 minutes
+		h.alertStatus.Store(http.StatusOK)
+		refuse(t, c)
+		if got := h.alerts.Load(); got != 1 {
+			t.Fatalf("status %d inside the 5-minute window: %d alerts, want only the failed one", status, got)
+		}
+		h.mr.FastForward(walletlow.NotifyRetry + time.Second)
+		refuse(t, c)
+		if got := h.alerts.Load(); got != 2 {
+			t.Fatalf("status %d after 5 minutes: %d alerts, want a retry", status, got)
+		}
+		refuse(t, c)
+		if got := h.alerts.Load(); got != 2 {
+			t.Errorf("status %d after the retry worked: %d alerts, want no more", status, got)
+		}
 	}
+}
+
+// zinc answers 200 recipients 0 when no alert user is set: nobody was told
+func TestRecipientsZeroIsNotTold(t *testing.T) {
+	h := &alertHarness{}
+	h.nobody.Store(true)
+	c := h.client(t)
 	refuse(t, c)
-	if got := h.alerts.Load(); got != 2 {
-		t.Errorf("after the retry worked: %d alerts, want no more", got)
+	if v, _ := h.mr.Get(walletlow.NotifiedKey); v == "sent" {
+		t.Error("recipients 0 must not mark the episode as told")
 	}
 }
 
@@ -172,18 +235,7 @@ func TestNoRedisNeverPanicsOrCallsZinc(t *testing.T) {
 	c := h.client(t)
 	c.mainRedis = nil
 	c.notifyWalletLow(context.Background())
-	c.rearmWalletAlert(context.Background())
 	if h.alerts.Load() != 0 {
 		t.Error("without redis there is no episode state, so no alert")
-	}
-}
-
-func TestSuccessfulPayPathOnlyDeletesKeys(t *testing.T) {
-	h := &alertHarness{}
-	c := h.client(t)
-	// no episode open: re-arming is a no-op that never calls zinc
-	c.rearmWalletAlert(context.Background())
-	if h.alerts.Load() != 0 {
-		t.Error("a working Pay must never email anyone")
 	}
 }
