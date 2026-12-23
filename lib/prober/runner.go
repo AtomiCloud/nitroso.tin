@@ -36,6 +36,7 @@ type Runner struct {
 	config            config.ProberConfig
 	appInfo           string
 	location          *time.Location
+	now               func() time.Time
 	logger            *zerolog.Logger
 	writeTally        func(context.Context, JobTally) error
 	enqueue           func(context.Context, string) error
@@ -49,7 +50,7 @@ func NewRunner(k ktmbClient, store *Store, mainRedis, streamRedis *otelredis.Ote
 	encr encryptor.Encryptor[reserver.ReserveDto], cfg config.ProberConfig, streams config.StreamConfig,
 	appInfo, ps, psm string, location *time.Location, logger *zerolog.Logger) *Runner {
 	runner := &Runner{ktmb: k, store: store, encryptor: encr,
-		config: cfg, appInfo: appInfo, location: location, logger: logger}
+		config: cfg, appInfo: appInfo, location: location, now: time.Now, logger: logger}
 	runner.writeTally = func(ctx context.Context, tally JobTally) error {
 		return WriteTally(ctx, mainRedis, ps, tally)
 	}
@@ -411,7 +412,7 @@ func (r *Runner) drainReleases(ctx context.Context, currentUserData string) erro
 }
 
 func (r *Runner) waitForMaintenance(ctx context.Context) error {
-	now := time.Now().In(r.location)
+	now := r.now().In(r.location)
 	inMaintenance := now.Hour() == 23 || (now.Hour() == 0 && (now.Minute() < 14 || now.Minute() == 14 && now.Second() <= 55))
 	if !inMaintenance {
 		return nil
@@ -423,7 +424,7 @@ func (r *Runner) waitForMaintenance(ctx context.Context) error {
 	if !target.After(now) {
 		target = target.Add(24 * time.Hour)
 	}
-	timer := time.NewTimer(time.Until(target))
+	timer := time.NewTimer(target.Sub(now))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
