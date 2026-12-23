@@ -30,6 +30,7 @@ type HeliumJobCreator struct {
 	podUID       types.UID
 	pool         *pool.Pool
 	shardSize    int
+	cpuLimit     resource.Quantity
 }
 
 // PollProfile is how hard a group of targets is watched: streams per pod and
@@ -59,6 +60,27 @@ type HeliumSetting struct {
 	Token   string `json:"token,omitempty"` // mobile only: KTMB userData session
 }
 
+var (
+	polleeCPURequest = resource.MustParse("400m")
+	defaultCPULimit  = resource.MustParse("1000m")
+)
+
+// cpuLimitOf reads pollee.cpuLimit. A pod that reaches its limit stands still for the
+// rest of each 100 ms, also when the node has CPU to spare, so the whole node is the
+// best value. Kubernetes refuses a limit below the request: such a value, or one that
+// cannot be read, must not stop the polling.
+func cpuLimitOf(value string, logger *zerolog.Logger) resource.Quantity {
+	if value == "" {
+		return defaultCPULimit
+	}
+	limit, err := resource.ParseQuantity(value)
+	if err != nil || limit.Cmp(polleeCPURequest) < 0 {
+		logger.Error().Err(err).Str("cpuLimit", value).Msg("Bad poller.pollee.cpuLimit, using 1000m")
+		return defaultCPULimit
+	}
+	return limit
+}
+
 func NewHeliumJobCreator(kubectl *kubernetes.Clientset, polleeConfig config.PolleeConfig, appConfig config.AppConfig, logger *zerolog.Logger, podName string, podUID types.UID, p *pool.Pool, shardSize int) *HeliumJobCreator {
 	return &HeliumJobCreator{
 		kubectl:      kubectl,
@@ -73,6 +95,7 @@ func NewHeliumJobCreator(kubectl *kubernetes.Clientset, polleeConfig config.Poll
 		podUID:       podUID,
 		pool:         p,
 		shardSize:    shardSize,
+		cpuLimit:     cpuLimitOf(polleeConfig.CpuLimit, logger),
 	}
 }
 
@@ -216,14 +239,14 @@ func (h HeliumJobCreator) createMultiPod(ctx context.Context, job []HeliumJob, d
 				// 210-280m CPU and ~90Mi memory (peak 97Mi). Requesting a full core
 				// and 1Gi left whole-core-sized gaps the scheduler could not fill, so
 				// pollees queued Pending during the morning peak. Request ~1.5x the
-				// observed CPU and keep the 1-core limit so a watcher can still burst.
+				// observed CPU; the limit (pollee.cpuLimit) lets a watcher still burst.
 				Resources: v1.ResourceRequirements{
 					Limits: v1.ResourceList{
-						v1.ResourceCPU:    resource.MustParse("1000m"),
+						v1.ResourceCPU:    h.cpuLimit,
 						v1.ResourceMemory: resource.MustParse("512Mi"),
 					},
 					Requests: v1.ResourceList{
-						v1.ResourceCPU:    resource.MustParse("400m"),
+						v1.ResourceCPU:    polleeCPURequest,
 						v1.ResourceMemory: resource.MustParse("256Mi"),
 					},
 				},

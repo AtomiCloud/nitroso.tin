@@ -270,6 +270,9 @@ type ProberConfig struct {
 }
 
 type PolleeConfig struct {
+	// CpuLimit of each pollee pod, e.g. "4". Empty = "1000m". Set it to the whole node: below that
+	// the kernel stops a busy pod for the rest of each 100 ms, even next to idle CPUs.
+	CpuLimit  string
 	Namespace string
 	Image     string
 	Version   string
