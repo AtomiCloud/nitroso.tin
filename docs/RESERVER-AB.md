@@ -50,7 +50,8 @@ Each pod logs its engine at the start (`Reserver engine`). Check it: a typo in `
 **The new engine changes two things:** it stops after a win, and it sends a burst for a second change within 600 ms. Those extra
 bursts have `repeat: true` in "Diff received". Count their wins apart, or the test cannot say which of the two helped.
 
-**Before turning it on:** a call to the main Redis gets 100 ms, the connect and TLS included. Measure that once from a pod.
+**Before turning it on:** a call to the main Redis gets 100 ms, the connect and TLS included. Each pod logs
+"Main Redis connect time" (three new connections, in ms) at its start, whatever the engine.
 When it is too slow, the pod logs "going on without the list" and works like the old engine for a second. Check the node
 clocks too.
 
