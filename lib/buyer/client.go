@@ -273,6 +273,9 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 		}
 	}
 
+	// Pay worked: the wallet can pay, so the next refusal is a new episode
+	c.rearmWalletAlert(ctx)
+
 	err = c.completeWithZinc(ctx, data.Id, purchase.BookingNo, purchase.TicketNo, purchase.KtmbAmount, purchase.KtmbCurrency, purchase.PDF)
 	if err != nil {
 		// the ticket is bought and paid for; losing this item would strand it —
@@ -350,6 +353,8 @@ func (c *Client) completeOnce(ctx context.Context, id openapi_types.UUID, bookin
 func (c *Client) revert(ctx context.Context, id openapi_types.UUID, latest, original ktmbTokens) error {
 	c.releaseLatest(ctx, latest, original)
 	c.markWalletLow(ctx)
+	// after the booking is recycled: email the owners once per episode (best effort)
+	defer c.notifyWalletLow(ctx)
 
 	// exactly ONE force-revert, never retried: force skips zinc's age guard,
 	// so a re-sent (or late-arriving) copy could land after this booking was
