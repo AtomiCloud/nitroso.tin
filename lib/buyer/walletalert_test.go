@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -419,5 +421,48 @@ func TestShutdownCancelsAHungAlertAndStopsNewOnes(t *testing.T) {
 		if v, _ := h.mr.Get(walletlow.NotifiedKey); v == "sent" {
 			t.Error("a cancelled alert must not mark the episode as told")
 		}
+	}
+}
+
+// pile-up needs a slow Redis: with the main Redis hung, 50 triggers must still be ONE goroutine
+func TestHungRedisFiftyTriggersIsOneGoroutine(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns []net.Conn
+	var cmu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			cmu.Lock()
+			conns = append(conns, c) // accept, never answer
+			cmu.Unlock()
+		}
+	}()
+	h := &alertHarness{}
+	c := h.client(t)
+	rc := redis.NewClient(&redis.Options{Addr: ln.Addr().String(), ReadTimeout: 300 * time.Millisecond, WriteTimeout: 300 * time.Millisecond, DialTimeout: 300 * time.Millisecond, MaxRetries: -1})
+	c.mainRedis = &otelredis.OtelRedis{Client: rc}
+	t.Cleanup(func() {
+		c.alertWG.Wait()
+		ln.Close()
+		cmu.Lock()
+		for _, cn := range conns {
+			cn.Close()
+		}
+		cmu.Unlock()
+	})
+
+	for i := 0; i < 50; i++ {
+		c.notifyWalletLowAsync(context.Background())
+	}
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	if n := strings.Count(string(buf), "notifyWalletLowAsync.func1"); n != 1 {
+		t.Errorf("alert goroutines = %d with a hung Redis, want exactly 1", n)
 	}
 }
