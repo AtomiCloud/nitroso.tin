@@ -19,6 +19,8 @@ import (
 // KtmbLimitTest holds seats of a nearly empty train for some seconds with the enricher
 // account of this environment, to measure KTMB's session limit. It never pays.
 //
+//	fingerprint-cached  print the fingerprints of the sessions in this environment's Redis. No
+//	               call to KTMB, no write; the only mode that is allowed on production
 //	logout-cached  end the sessions that tin left in this environment's Redis, no login. Only
 //	               those that are proven to be of --account; --dry-run only says whose they are
 //	fake-hold      put one made-up hold into the buyer's queue, no call to KTMB from here
@@ -34,12 +36,16 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	if !slices.Contains([]string{"logout-cached", "balance", "holds", "limit", "burst", "lastseat", "fake-hold"}, test) {
+	if !slices.Contains([]string{"logout-cached", "balance", "holds", "limit", "burst", "lastseat", "fake-hold", "fingerprint-cached"}, test) {
 		return fmt.Errorf("unknown test '%s'", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
 	if account.Email == "" || account.Email != c.String("account") {
 		return errors.New("--account is not the enricher account of this environment")
+	}
+	// The only mode that production allows: it reads two keys and never talks to KTMB
+	if test == "fingerprint-cached" {
+		return state.fingerprintCached(c.Context)
 	}
 	// pikachu = staging, lapras = local. Without its own configmap a pod falls back to the default
 	// account, which is not a test account: only BunnyBooker's staging address is allowed.

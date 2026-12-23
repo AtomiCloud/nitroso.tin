@@ -52,6 +52,39 @@ func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool,
 	return l.run()
 }
 
+// fingerprintCached only says which sessions tin has in this environment's Redis: two reads, no
+// call to KTMB, no write. Two environments with different fingerprints have different sessions.
+func (state *State) fingerprintCached(ctx context.Context) error {
+	cfg := state.Config
+	mainRedis := otelredis.New(cfg.Cache["main"])
+	defer func() { _ = mainRedis.Close() }()
+	encr := encryptor.NewSymEncryptor[ktmb.LoginRes](cfg.Encryptor.Key, state.Logger)
+	return printFingerprints([]string{cfg.Ktmb.LoginKey, cfg.Enricher.UserDataKey},
+		func(key string) (string, error) { return mainRedis.Get(ctx, key).Result() }, encr.Decrypt, state.Logger)
+}
+
+func printFingerprints(keys []string, read func(key string) (string, error), decrypt func(string) (string, error), log *zerolog.Logger) error {
+	var failed error
+	for _, key := range keys {
+		encrypted, err := read(key)
+		if errors.Is(err, redis.Nil) {
+			log.Info().Str("source", key).Msg("nothing cached")
+			continue
+		}
+		if err != nil {
+			failed = errors.Join(failed, fmt.Errorf("could not read %s: %w", key, err))
+			continue
+		}
+		token, err := decrypt(encrypted)
+		if err != nil || token == "" {
+			failed = errors.Join(failed, fmt.Errorf("could not decrypt %s", key))
+			continue
+		}
+		log.Info().Str("source", key).Str("fingerprint", fingerprint(token)).Int("length", len(token)).Msg("cached session")
+	}
+	return failed
+}
+
 type tokenSource struct {
 	name string
 	read func() (string, error)

@@ -116,3 +116,33 @@ func TestLogoutCached(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintFingerprints(t *testing.T) {
+	var out bytes.Buffer
+	log := zerolog.New(&out)
+	var reads []string
+	err := printFingerprints([]string{"login", "user", "gone", "down", "broken"}, func(key string) (string, error) {
+		reads = append(reads, key)
+		switch key {
+		case "gone":
+			return "", redis.Nil
+		case "down":
+			return "", errors.New("redis is down")
+		}
+		return "encrypted-" + key, nil
+	}, func(s string) (string, error) {
+		if s == "encrypted-broken" {
+			return "", errors.New("cannot decrypt")
+		}
+		return "the-session-token", nil
+	}, &log)
+	if err == nil || len(reads) != 5 {
+		t.Errorf("err %v, reads %v", err, reads)
+	}
+	if n := strings.Count(out.String(), `"fingerprint":"`+fingerprint("the-session-token")+`","length":17`); n != 2 {
+		t.Errorf("%d fingerprints: %s", n, out.String())
+	}
+	if strings.Contains(out.String()+err.Error(), "the-session") || strings.Contains(out.String()+err.Error(), "encrypted-") {
+		t.Errorf("a token is in the output: %s %v", out.String(), err)
+	}
+}
