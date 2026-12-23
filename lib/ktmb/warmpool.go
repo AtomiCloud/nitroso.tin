@@ -22,6 +22,8 @@ type WarmConfig struct {
 	DnsRefreshMs int
 	// Fill makes sure that the pool really holds PoolSize connections, from the start on
 	Fill bool
+	// FastTls offers KTMB only the quick key exchange curves (see fastTLS). It does not need the pool.
+	FastTls bool
 }
 
 func (w WarmConfig) interval() time.Duration   { return msOr(w.IntervalMs, 30000) }

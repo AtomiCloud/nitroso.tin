@@ -1,3 +1,15 @@
+## [1.61.1](https://github.com/AtomiCloud/nitroso.tin/compare/v1.61.0...v1.61.1) (2026-12-23)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **ktmb:** a failed connect does not turn the quick TLS list off ([bc3dbda](https://github.com/AtomiCloud/nitroso.tin/commit/bc3dbda3c2b084511f06d2f86c0d674ade6946cc))
+
+
+### 🚀 Performance Improvement 🚀
+
+* **ktmb:** optional quicker TLS handshake for the reserver ([f7628bc](https://github.com/AtomiCloud/nitroso.tin/commit/f7628bc8ed00151e7519da40850af4182f8d723f))
+
 ## [1.61.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.60.0...v1.61.0) (2026-12-23)
 
 

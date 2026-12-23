@@ -26,7 +26,7 @@ func (state *State) Reserver(c *cli.Context) error {
 	mainRedis := otelredis.New(state.Config.Cache["main"])
 	streamRedis := otelredis.New(state.Config.Cache["stream"])
 	liveRedis := otelredis.New(state.Config.Cache["live"])
-	k := ktmb.New(ktmbConfig.ApiUrl, ktmbConfig.AppUrl, ktmbConfig.RequestSignature, state.Logger, ktmbConfig.Proxy, ktmb.WarmConfig{PoolSize: ktmbConfig.WarmPoolSize, IntervalMs: ktmbConfig.WarmIntervalMs, DnsRefreshMs: ktmbConfig.DnsRefreshMs, Fill: ktmbConfig.FillWarmPool})
+	k := ktmb.New(ktmbConfig.ApiUrl, ktmbConfig.AppUrl, ktmbConfig.RequestSignature, state.Logger, ktmbConfig.Proxy, ktmb.WarmConfig{PoolSize: ktmbConfig.WarmPoolSize, IntervalMs: ktmbConfig.WarmIntervalMs, DnsRefreshMs: ktmbConfig.DnsRefreshMs, FastTls: ktmbConfig.FastTls, Fill: ktmbConfig.FillWarmPool})
 	encr := encryptor.NewSymEncryptor[enricher.FindStore](state.Config.Encryptor.Key, state.Logger)
 	rEncr := encryptor.NewSymEncryptor[reserver.ReserveDto](state.Config.Encryptor.Key, state.Logger)
 
@@ -46,6 +46,18 @@ func (state *State) Reserver(c *cli.Context) error {
 
 	client := reserver.New(k, state.Logger, &mainRedis, &streamRedis, rEncr, state.Config.Reserver, state.Config.Stream, ktmbAppInfo,
 		state.OtelConfigurator, state.Psm, state.Location, loginToReserve, countToReserve, diffToReserve)
+
+	go reserver.LogConnectTime(ctx, mainRedis.Client, state.Logger)
+
+	if state.Config.Reserver.StopAfterWin {
+		wins := reserver.NewWins(mainRedis.Client, state.Logger)
+		defer wins.Close()
+		if err := client.WithWins(wins, state.Config.Reserver); err != nil {
+			state.Logger.Error().Err(err).Msg("Bad reserver settings")
+			return err
+		}
+		go wins.Listen(ctx)
+	}
 
 	go func() {
 		e := loginSyncer.Start(ctx, loginConsumerId)
