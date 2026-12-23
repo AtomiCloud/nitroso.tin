@@ -44,6 +44,11 @@ type Client struct {
 	releaseFn func(userData, bookingData string) error
 	// alertWG tracks in-flight background owner alerts (tests wait on it)
 	alertWG sync.WaitGroup
+	// at most one alert in flight; closed after Shutdown
+	alertMu       sync.Mutex
+	alertInFlight bool
+	alertClosed   bool
+	alertCancel   context.CancelFunc
 }
 
 var baseDelay = 1 * time.Second

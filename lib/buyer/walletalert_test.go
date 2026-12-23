@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -309,4 +311,113 @@ func TestZincErrorNeverReachesRevertResult(t *testing.T) {
 		t.Fatalf("revert must never error on a zinc 500, got %v", err)
 	}
 	c.alertWG.Wait()
+}
+
+// 50 refusals while zinc hangs: ONE goroutine, ONE zinc call
+func TestOnlyOneAlertInFlightWhileZincHangs(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1.0/Ops/ktmb-wallet-low" {
+			calls.Add(1)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"recipients":1}`))
+	}))
+	h := &alertHarness{}
+	c := h.client(t)
+	zc, _ := zinc.NewClient(srv.URL)
+	c.zinc = zc
+	t.Cleanup(func() { close(release); c.alertWG.Wait(); srv.Close() })
+
+	for i := 0; i < 50; i++ {
+		if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// give the one alert time to reach zinc
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("zinc alert calls = %d, want exactly 1", got)
+	}
+	// exactly one alert goroutine exists (count them in a full stack dump)
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	if n := strings.Count(string(buf), "notifyWalletLowAsync.func1"); n != 1 {
+		t.Errorf("alert goroutines = %d, want exactly 1", n)
+	}
+}
+
+// the alert finishes within the shutdown grace: Shutdown waits, then it is done
+func TestShutdownWaitsForTheInFlightAlert(t *testing.T) {
+	var started, finished atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1.0/Ops/ktmb-wallet-low" {
+			started.Store(true)
+			time.Sleep(200 * time.Millisecond)
+			finished.Store(true)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"recipients":1}`))
+	}))
+	defer srv.Close()
+	h := &alertHarness{}
+	c := h.client(t)
+	zc, _ := zinc.NewClient(srv.URL)
+	c.zinc = zc
+	c.notifyWalletLowAsync(context.Background())
+	for !started.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	c.Shutdown(5 * time.Second)
+	if !finished.Load() {
+		t.Error("Shutdown returned before the in-flight alert finished")
+	}
+	if v, _ := h.mr.Get(walletlow.NotifiedKey); v != "sent" {
+		t.Errorf("the alert that was waited for must complete and mark the episode, got %q", v)
+	}
+}
+
+// a hung alert is cancelled after the grace: Shutdown returns, nothing leaks, no more alerts start
+func TestShutdownCancelsAHungAlertAndStopsNewOnes(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1.0/Ops/ktmb-wallet-low" {
+			calls.Add(1)
+			_, _ = io.ReadAll(r.Body) // the server only notices a closed connection once the body is read
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+	h := &alertHarness{}
+	c := h.client(t)
+	zc, _ := zinc.NewClient(srv.URL)
+	c.zinc = zc
+	c.notifyWalletLowAsync(context.Background())
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	start := time.Now()
+	c.Shutdown(100 * time.Millisecond)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Shutdown took %v on a hung alert, want about the grace", d)
+	}
+	h.mr.FlushAll()                              // fresh episode state: only the closed flag can stop another alert
+	c.notifyWalletLowAsync(context.Background()) // after Shutdown: skipped
+	c.alertWG.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Errorf("zinc calls = %d, want 1 (no alert after Shutdown)", got)
+	}
+	if h.mr.Exists(walletlow.NotifiedKey) {
+		if v, _ := h.mr.Get(walletlow.NotifiedKey); v == "sent" {
+			t.Error("a cancelled alert must not mark the episode as told")
+		}
+	}
 }
