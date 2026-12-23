@@ -350,6 +350,8 @@ func (c *Client) completeOnce(ctx context.Context, id openapi_types.UUID, bookin
 func (c *Client) revert(ctx context.Context, id openapi_types.UUID, latest, original ktmbTokens) error {
 	c.releaseLatest(ctx, latest, original)
 	c.markWalletLow(ctx)
+	// after the booking is recycled: email the owners once per episode (best effort)
+	defer c.notifyWalletLow(ctx)
 
 	// exactly ONE force-revert, never retried: force skips zinc's age guard,
 	// so a re-sent (or late-arriving) copy could land after this booking was
@@ -423,15 +425,21 @@ func forceRevert(_ context.Context, req *http.Request) error {
 // defaultWalletLowHold applies when Buyer.WalletLowHoldMinutes is unset
 const defaultWalletLowHold = 60 * time.Minute
 
+// walletLowHold is how long the wallet-low flag (and so an alert episode) outlives the latest refusal
+func (c *Client) walletLowHold() time.Duration {
+	ttl := time.Duration(c.buyerCfg.WalletLowHoldMinutes) * time.Minute
+	if ttl <= 0 {
+		ttl = defaultWalletLowHold
+	}
+	return ttl
+}
+
 // markWalletLow raises/refreshes the shared hold flag; best effort
 func (c *Client) markWalletLow(ctx context.Context) {
 	if c.mainRedis == nil || c.mainRedis.Client == nil {
 		return
 	}
-	ttl := time.Duration(c.buyerCfg.WalletLowHoldMinutes) * time.Minute
-	if ttl <= 0 {
-		ttl = defaultWalletLowHold
-	}
+	ttl := c.walletLowHold()
 	if err := walletlow.Mark(ctx, c.mainRedis.Client, ttl, time.Now()); err != nil {
 		c.logger.Error().Ctx(ctx).Err(err).Msg("Failed to raise the KTMB wallet-low hold flag")
 		return
