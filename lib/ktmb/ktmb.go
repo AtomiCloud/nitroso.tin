@@ -3,6 +3,7 @@ package ktmb
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 
 	"github.com/rs/zerolog"
@@ -35,6 +36,13 @@ func New(apiUrl, appUrl string, ktmbSignature string, logger *zerolog.Logger, pr
 		dc = newDNSCache(logger)
 	}
 	client := newHTTPClient(p, dc, warm.PoolSize)
+	if warm.FastTls {
+		fast := &fastTLS{dial: (&net.Dialer{}).DialContext, logger: logger}
+		if dc != nil {
+			fast.dial = dc.dialContext
+		}
+		client.Transport.(*http.Transport).DialTLSContext = fast.dialTLS // not used for calls through a proxy
+	}
 	if warm.PoolSize > 0 {
 		startWarmPool(context.Background(), client, dc, apiUrl, appUrl, warm, logger)
 	}
