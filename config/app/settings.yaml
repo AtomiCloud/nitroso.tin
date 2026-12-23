@@ -30,6 +30,8 @@ ktmb:
   warmPoolSize: 0
   warmIntervalMs: 30000
   dnsRefreshMs: 60000
+  # reserver only: quicker TLS handshake (P-256 and X25519 curves); goes back to the default list if KTMB refuses
+  fastTls: false
 buyer:
   backoffLimit: 3
   contactNumber: '0000000000'
