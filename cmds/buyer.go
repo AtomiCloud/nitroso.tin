@@ -11,6 +11,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/lib/zinc"
 	"github.com/urfave/cli/v2"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"time"
 )
 
 func (state *State) Buyer(c *cli.Context) error {
@@ -42,6 +43,8 @@ func (state *State) Buyer(c *cli.Context) error {
 		state.Config.Recoverer, state.Psm, zClient, encr, recoverEncr)
 
 	err := client.Start(ctx)
+	// let an in-flight owner alert finish (or cancel it) before the process exits
+	client.Shutdown(15 * time.Second)
 	if err != nil {
 		state.Logger.Error().Err(err).Msg("Buyer failed")
 		return err

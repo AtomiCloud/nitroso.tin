@@ -87,7 +87,7 @@ func (h *revertHarness) client(t *testing.T) *Client {
 	h.mr = miniredis.RunT(t)
 	rc := redis.NewClient(&redis.Options{Addr: h.mr.Addr()})
 	l := zerolog.Nop()
-	return &Client{
+	c := &Client{
 		zinc:      zc,
 		logger:    &l,
 		mainRedis: &otelredis.OtelRedis{Client: rc},
@@ -100,6 +100,9 @@ func (h *revertHarness) client(t *testing.T) *Client {
 			return h.releaseErr
 		},
 	}
+	// wait for the background owner alert before the fake zinc and redis go away
+	t.Cleanup(c.alertWG.Wait)
+	return c
 }
 
 func revertId(t *testing.T) openapi_types.UUID {

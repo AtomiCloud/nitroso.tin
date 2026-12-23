@@ -15,6 +15,73 @@ import (
 // walletAlertTimeout bounds the one zinc call that emails the owner
 var walletAlertTimeout = 10 * time.Second
 
+// walletAlertTotalTimeout bounds the whole background alert: the Redis calls plus the zinc call
+var walletAlertTotalTimeout = 20 * time.Second
+
+// notifyWalletLowAsync runs notifyWalletLow in its own goroutine, detached from
+// the queue message (it outlives the message's cancellation, with its own
+// timeout) so the buy loop never waits for it. At most ONE alert is in flight:
+// a refusal while one is running (or after Shutdown) just skips, so a hung zinc
+// can never pile up goroutines. A panic inside is recovered and logged; nothing
+// is returned.
+func (c *Client) notifyWalletLowAsync(ctx context.Context) {
+	c.alertMu.Lock()
+	if c.alertClosed || c.alertInFlight {
+		c.alertMu.Unlock()
+		return
+	}
+	c.alertInFlight = true
+	dctx := context.WithoutCancel(ctx)
+	tctx, cancel := context.WithTimeout(dctx, walletAlertTotalTimeout)
+	c.alertCancel = cancel
+	c.alertWG.Add(1)
+	c.alertMu.Unlock()
+
+	go func() {
+		defer c.alertWG.Done()
+		defer func() {
+			c.alertMu.Lock()
+			c.alertInFlight = false
+			c.alertCancel = nil
+			c.alertMu.Unlock()
+			cancel()
+		}()
+		defer func() {
+			if r := recover(); r != nil {
+				c.logger.Error().Ctx(dctx).Interface("panic", r).Msg("Panic in the KTMB wallet-low alert (ignored, buying is not affected)")
+			}
+		}()
+		c.notifyWalletLow(tctx)
+	}()
+}
+
+// Shutdown stops new alerts and waits for the in-flight one for up to grace;
+// past that it cancels the call and waits for it to unwind (it honours the
+// context, so this is quick). Never leaks the goroutine, never panics. A
+// cancelled alert leaves only its 5-minute claim, so the next process retries.
+func (c *Client) Shutdown(grace time.Duration) {
+	c.alertMu.Lock()
+	c.alertClosed = true
+	c.alertMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.alertWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return
+	case <-time.After(grace):
+	}
+	c.alertMu.Lock()
+	if c.alertCancel != nil {
+		c.alertCancel()
+	}
+	c.alertMu.Unlock()
+	<-done
+}
+
 // notifyWalletLow tells zinc (which emails the owner) ONCE per episode. An
 // episode is the wallet-low flag: up until the hold time after the latest
 // refusal. Only the first refusal while no episode is running sends; paid
