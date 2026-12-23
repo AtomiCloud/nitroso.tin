@@ -336,6 +336,7 @@ func TestOnlyOneAlertInFlightWhileZincHangs(t *testing.T) {
 	c.zinc = zc
 	t.Cleanup(func() { close(release); c.alertWG.Wait(); srv.Close() })
 
+	waitNoAlertGoroutines(t)
 	for i := 0; i < 50; i++ {
 		if err := c.revert(context.Background(), revertId(t), latest, original); err != nil {
 			t.Fatal(err)
@@ -350,9 +351,7 @@ func TestOnlyOneAlertInFlightWhileZincHangs(t *testing.T) {
 		t.Errorf("zinc alert calls = %d, want exactly 1", got)
 	}
 	// exactly one alert goroutine exists (count them in a full stack dump)
-	buf := make([]byte, 1<<20)
-	buf = buf[:runtime.Stack(buf, true)]
-	if n := strings.Count(string(buf), "notifyWalletLowAsync.func1"); n != 1 {
+	if n := alertGoroutines(); n != 1 {
 		t.Errorf("alert goroutines = %d, want exactly 1", n)
 	}
 }
@@ -457,12 +456,30 @@ func TestHungRedisFiftyTriggersIsOneGoroutine(t *testing.T) {
 		cmu.Unlock()
 	})
 
+	waitNoAlertGoroutines(t)
 	for i := 0; i < 50; i++ {
 		c.notifyWalletLowAsync(context.Background())
 	}
+	if n := alertGoroutines(); n != 1 {
+		t.Errorf("alert goroutines = %d with a hung Redis, want exactly 1", n)
+	}
+}
+
+// alertGoroutines counts live alert goroutines in a full stack dump
+func alertGoroutines() int {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
-	if n := strings.Count(string(buf), "notifyWalletLowAsync.func1"); n != 1 {
-		t.Errorf("alert goroutines = %d with a hung Redis, want exactly 1", n)
+	return strings.Count(string(buf), "notifyWalletLowAsync.func1")
+}
+
+// waitNoAlertGoroutines waits (bounded) for alerts left by earlier tests to finish exiting
+func waitNoAlertGoroutines(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for alertGoroutines() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := alertGoroutines(); n > 0 {
+		t.Fatalf("%d alert goroutines from an earlier test are still alive", n)
 	}
 }

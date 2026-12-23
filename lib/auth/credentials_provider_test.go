@@ -40,6 +40,12 @@ func TestProviderIsRaceFreeAcrossGoroutines(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// every call saw an expired token and refreshed: 2 goroutines x 200 calls
+	mu.Lock()
+	defer mu.Unlock()
+	if n != 400 {
+		t.Errorf("exchanges = %d, want 400 (an expired token must never be reused)", n)
+	}
 }
 
 func TestProviderCachesAValidToken(t *testing.T) {
