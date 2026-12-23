@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"io"
 	"log"
 	"os"
@@ -245,10 +246,9 @@ func main() {
 						return er
 					}
 
-					responseString := string(body)
 					state.Logger.Info().
 						Int("status", completed.StatusCode).
-						Str("response", responseString).
+						Str("response", safelog.Body(body)).
 						Msg("Completed")
 					return nil
 				},

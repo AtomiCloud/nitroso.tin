@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"io"
 	"net/http"
 	"strings"
@@ -321,7 +322,7 @@ func (c *Client) recycleOrDuplicate(ctx context.Context, l zerolog.Logger, booki
 	case http.StatusBadRequest:
 		// state changed under us (no longer Recovering) — drop the item; the
 		// sweep re-derives from zinc if the booking still needs attention
-		l.Warn().Str("body", string(body)).
+		l.Warn().Str("body", safelog.Body(body)).
 			Msg("Recycle rejected: booking state changed under us, dropping recover item")
 		return nil
 	default:

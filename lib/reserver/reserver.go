@@ -67,6 +67,12 @@ type ReserveDto struct {
 	Time          string `json:"time"`
 }
 
+// MarshalZerologObject: a log line never gets more than the train. UserData is the
+// session token of the account that pays.
+func (d ReserveDto) MarshalZerologObject(e *zerolog.Event) {
+	e.Str("dir", d.Direction).Str("date", d.Date).Str("time", d.Time)
+}
+
 func New(k ktmb.Ktmb, logger *zerolog.Logger, mainRedis, streamRedis *otelredis.OtelRedis, encr encryptor.Encryptor[ReserveDto],
 	reserver config.ReserverConfig, stream config.StreamConfig, appInfo string, otelConfigurator *telemetry.OtelConfigurator,
 	psm string, loc *time.Location,
