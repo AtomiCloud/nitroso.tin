@@ -30,6 +30,8 @@ ktmb:
   warmPoolSize: 0
   warmIntervalMs: 30000
   dnsRefreshMs: 60000
+  # reserver only: every warm connection is a different one, and all are there before the first burst
+  fillWarmPool: false
 buyer:
   backoffLimit: 3
   contactNumber: '0000000000'

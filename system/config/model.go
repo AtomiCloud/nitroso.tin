@@ -156,6 +156,9 @@ type KtmbConfig struct {
 	// DnsRefreshMs is how often the background resolver re-resolves KTMB hosts
 	// (default 60000 when WarmPoolSize > 0).
 	DnsRefreshMs int
+	// FillWarmPool makes sure that the warm pool of the reserver really holds WarmPoolSize
+	// connections, and fills it before the reserver starts
+	FillWarmPool bool
 }
 
 // Auth Config
