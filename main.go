@@ -162,9 +162,10 @@ func main() {
 				Usage:  "holds seats of a nearly empty train for some seconds to measure KTMB's session limit; never pays, never on production",
 				Action: state.KtmbLimitTest,
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "test", Required: true, Usage: "logout-cached, balance, holds, limit, burst or lastseat"},
+					&cli.StringFlag{Name: "test", Required: true, Usage: "fake-hold, logout-cached, balance, holds, limit, burst or lastseat"},
 					&cli.StringFlag{Name: "account", Required: true, Usage: "the enricher account of this environment"},
 					&cli.BoolFlag{Name: "dry-run", Usage: "logout-cached only says whose sessions it found"},
+					&cli.StringFlag{Name: "fingerprint", Usage: "logout-cached: also end this session, if its account has no upcoming booking"},
 					&cli.StringFlag{Name: "dir", Value: "JToW"},
 					&cli.StringFlag{Name: "date", Usage: "yyyy-mm-dd, at least 3 days ahead"},
 					&cli.StringFlag{Name: "time", Usage: "hh:mm"},

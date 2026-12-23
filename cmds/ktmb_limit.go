@@ -21,6 +21,7 @@ import (
 //
 //	logout-cached  end the sessions that tin left in this environment's Redis, no login. Only
 //	               those that are proven to be of --account; --dry-run only says whose they are
+//	fake-hold      put one made-up hold into the buyer's queue, no call to KTMB from here
 //	balance  login, print the wallet balance, logout
 //	holds    one hold after another (8 at most), one back, again: never two calls at once
 //	limit    the same, and then 2 to 6 calls at once
@@ -33,7 +34,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	if !slices.Contains([]string{"logout-cached", "balance", "holds", "limit", "burst", "lastseat"}, test) {
+	if !slices.Contains([]string{"logout-cached", "balance", "holds", "limit", "burst", "lastseat", "fake-hold"}, test) {
 		return fmt.Errorf("unknown test '%s'", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
@@ -47,6 +48,9 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	case landscape == "pikachu" && strings.HasSuffix(account.Email, "@bunnybooker.com"):
 	default:
 		return errors.New("only with the staging account on pikachu")
+	}
+	if test == "fake-hold" {
+		return state.queueFakeHold(c.Context)
 	}
 	if test != "logout-cached" && test != "balance" && (c.String("date") == "" || len(c.String("time")) != 5) {
 		return errors.New("--date yyyy-mm-dd and --time hh:mm are needed")
@@ -76,7 +80,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 
 	k.ApiUrl = cfg.ApiUrl
 	if test == "logout-cached" {
-		return state.logoutCached(ctx, &k, c.Bool("dry-run"))
+		return state.logoutCached(ctx, &k, c.Bool("dry-run"), c.String("fingerprint"))
 	}
 
 	login, err := k.Login(account.Email, account.Password)

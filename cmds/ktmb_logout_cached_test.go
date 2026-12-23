@@ -27,24 +27,39 @@ func TestLogoutCached(t *testing.T) {
 		"opaque-mine":  `{"totalCount":0,"shareBookingEmail":"me@staging.com"}`,
 		"opaque-prod":  `{"totalCount":200,"shareBookingEmail":"owner@prod.com"}`,
 		"opaque-both":  `{"shareBookingEmail":"owner@prod.com","x":"me@staging.com"}`,
-		"opaque-quiet": `{"totalCount":3}`,
+		"opaque-quiet": `{"totalCount":3,"bookings":[{},{},{}]}`,
+		"opaque-empty": `{"totalCount":0,"bookings":[],"shareBookingEmail":null}`,
+		"opaque-field": `{"bookings":[]}`,
+		"opaque-null":  `{"totalCount":0,"bookings":null}`,
+		"opaque-odd":   `{"totalCount":0,"bookings":[{}]}`,
 	}
 	for name, tc := range map[string]struct {
-		tokens []string // "" = nothing cached, "broken" = cannot be decrypted
-		dryRun bool
-		down   int  // KTMB does not answer this many logouts
-		refuse bool // KTMB says no to the logout
-		out    []string
-		log    string
-		fails  bool
+		tokens  []string // "" = nothing cached, "broken" = cannot be decrypted
+		dryRun  bool
+		down    int    // KTMB does not answer this many logouts
+		refuse  bool   // KTMB says no to the logout
+		approve string // the fingerprint of this token is approved
+		out     []string
+		log     string
+		fails   bool
 	}{
 		"ours, the same twice":            {tokens: []string{mine, mine, ""}, out: []string{mine}, log: "logged out 1 session(s)"},
-		"dry run":                         {tokens: []string{mine}, dryRun: true, log: "belongs to --account"},
+		"dry run":                         {tokens: []string{mine}, dryRun: true, log: "can be logged out (proven)"},
 		"production's is never touched":   {tokens: []string{prod, mine}, out: []string{mine}, log: "SKIPPED token #1: account [o***@p***.com]"},
 		"ours by KTMB's answer":           {tokens: []string{"opaque-mine"}, out: []string{"opaque-mine"}, log: "logged out 1 session(s)"},
 		"production's by KTMB's answer":   {tokens: []string{"opaque-prod"}, log: "SKIPPED token #1"},
 		"two accounts in the answer":      {tokens: []string{"opaque-both"}, log: "SKIPPED token #1"},
 		"KTMB does not say whose":         {tokens: []string{"opaque-quiet"}, log: "account unknown"},
+		"no bookings, not approved":       {tokens: []string{"opaque-empty"}, log: "account unknown"},
+		"no bookings, approved":           {tokens: []string{"opaque-empty", "opaque-quiet"}, approve: "opaque-empty", out: []string{"opaque-empty"}, log: "logged out 1 session(s)"},
+		"approved, dry run":               {tokens: []string{"opaque-empty"}, approve: "opaque-empty", dryRun: true, log: "can be logged out (approved"},
+		"another one approved":            {tokens: []string{"opaque-empty"}, approve: "opaque-quiet", log: "account unknown"},
+		"approved, but has bookings":      {tokens: []string{"opaque-quiet"}, approve: "opaque-quiet", log: "did not say that it has no bookings"},
+		"approved, count missing":         {tokens: []string{"opaque-field"}, approve: "opaque-field", log: "did not say that it has no bookings"},
+		"approved, the list is null":      {tokens: []string{"opaque-null"}, approve: "opaque-null", out: []string{"opaque-null"}, log: "logged out 1 session(s)"},
+		"approved, count and list differ": {tokens: []string{"opaque-odd"}, approve: "opaque-odd", log: "did not say that it has no bookings"},
+		"approved, but production's":      {tokens: []string{"opaque-prod"}, approve: "opaque-prod", log: "SKIPPED token #1: account [o***@p***.com]"},
+		"approved, KTMB down":             {tokens: []string{"opaque-down"}, approve: "opaque-down", log: "did not say that it has no bookings"},
 		"KTMB refuses the token":          {tokens: []string{"opaque-dead"}, log: "account unknown"},
 		"KTMB down":                       {tokens: []string{"opaque-down"}, log: "account unknown"},
 		"nothing cached":                  {tokens: []string{""}, log: "logged out 0 session(s)"},
@@ -79,6 +94,9 @@ func TestLogoutCached(t *testing.T) {
 				res.Status = !tc.refuse
 				return res, nil
 			},
+		}
+		if tc.approve != "" {
+			l.approved = fingerprint(tc.approve)
 		}
 		for _, token := range tc.tokens {
 			if token == "" {

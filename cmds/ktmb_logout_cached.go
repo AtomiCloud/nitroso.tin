@@ -23,7 +23,7 @@ import (
 // KTMB refuses a second login while one is open. It only touches a session that is PROVEN to
 // belong to this environment's account. It only reads Redis, so the dead tokens have to be
 // deleted there before tin runs again. The tokens are never logged.
-func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool) error {
+func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool, approved string) error {
 	cfg := state.Config
 	mainRedis := otelredis.New(cfg.Cache["main"])
 	defer func() { _ = mainRedis.Close() }()
@@ -43,10 +43,11 @@ func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool)
 			return client.SendWithContext(ctx, "POST", "v1/booking/UpcomingShuttleList", ktmb.TicketListReq{Page: 1},
 				map[string]string{"Host": "online-api.ktmb.com.my"}, map[string]string{"userData": token})
 		},
-		logout: k.Logout,
-		dryRun: dryRun,
-		pause:  time.Second,
-		log:    state.Logger,
+		logout:   k.Logout,
+		dryRun:   dryRun,
+		approved: approved,
+		pause:    time.Second,
+		log:      state.Logger,
 	}
 	return l.run()
 }
@@ -63,8 +64,11 @@ type logoutCached struct {
 	tickets func(string) (ktmb.GenericRes[json.RawMessage], error)
 	logout  func(string) (ktmb.GenericRes[*interface{}], error)
 	dryRun  bool
-	pause   time.Duration
-	log     *zerolog.Logger
+	// approved is the fingerprint of a session whose account KTMB does not name, and that a person
+	// has decided about. It is still only ended when its account has no upcoming booking at all.
+	approved string
+	pause    time.Duration
+	log      *zerolog.Logger
 }
 
 func (l logoutCached) run() error {
@@ -100,7 +104,7 @@ func (l logoutCached) run() error {
 			continue
 		}
 		if l.dryRun {
-			l.log.Info().Msgf("token #%d belongs to --account (%s), a run without --dry-run logs it out", i+1, why)
+			l.log.Info().Msgf("token #%d can be logged out (%s), a run without --dry-run logs it out", i+1, why)
 			continue
 		}
 		if err := l.end(token); err != nil {
@@ -121,13 +125,20 @@ func (l logoutCached) isMine(n int, token string) (bool, string) {
 
 	res, err := l.tickets(token)
 	var answered []string
+	empty := false
 	if err == nil && res.Status {
 		answered = emails(string(res.Data))
+		// a pointer: a count that is missing is not the same as zero
 		var list struct {
-			TotalCount int64 `json:"totalCount"`
+			TotalCount *int64            `json:"totalCount"`
+			Bookings   []json.RawMessage `json:"bookings"`
 		}
 		_ = json.Unmarshal(res.Data, &list)
-		line = line.Str("ktmb", "accepts it").Int64("upcomingBookings", list.TotalCount).Strs("accountsInTheAnswer", masked(answered))
+		if list.TotalCount != nil {
+			line = line.Int64("upcomingBookings", *list.TotalCount)
+		}
+		empty = list.TotalCount != nil && *list.TotalCount == 0 && len(list.Bookings) == 0
+		line = line.Str("ktmb", "accepts it").Int("bookingsInTheAnswer", len(list.Bookings)).Bool("provenEmpty", empty).Strs("accountsInTheAnswer", masked(answered))
 	} else if err == nil {
 		line = line.Str("ktmb", "refuses it").Strs("messages", res.Messages)
 	} else {
@@ -144,6 +155,12 @@ func (l logoutCached) isMine(n int, token string) (bool, string) {
 			return true, "proven"
 		}
 		return false, fmt.Sprintf("account %v, not only --account", masked(found))
+	}
+	if l.approved != "" && l.approved == fingerprint(token) {
+		if empty {
+			return true, "approved by its fingerprint, no upcoming booking"
+		}
+		return false, "approved by its fingerprint, but KTMB did not say that it has no bookings"
 	}
 	return false, "account unknown"
 }
