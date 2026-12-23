@@ -19,6 +19,7 @@ import (
 // KtmbLimitTest holds seats of a nearly empty train for some seconds with the enricher
 // account of this environment, to measure KTMB's session limit. It never pays.
 //
+//	logout-cached  end the sessions that tin left in this environment's Redis, no login
 //	balance  login, print the wallet balance, logout
 //	holds    one hold after another (8 at most), one back, again: never two calls at once
 //	limit    the same, and then 2 to 6 calls at once
@@ -31,7 +32,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	if !slices.Contains([]string{"balance", "holds", "limit", "burst", "lastseat"}, test) {
+	if !slices.Contains([]string{"logout-cached", "balance", "holds", "limit", "burst", "lastseat"}, test) {
 		return fmt.Errorf("unknown test '%s'", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
@@ -46,7 +47,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	default:
 		return errors.New("only with the staging account on pikachu")
 	}
-	if test != "balance" && (c.String("date") == "" || len(c.String("time")) != 5) {
+	if test != "logout-cached" && test != "balance" && (c.String("date") == "" || len(c.String("time")) != 5) {
 		return errors.New("--date yyyy-mm-dd and --time hh:mm are needed")
 	}
 	if c.Int64("min-seats") < 50 || c.Int("rounds") < 1 || c.Int("rounds") > 10 || c.Int("calls") < 1 || c.Int("calls") > 350 {
@@ -70,6 +71,9 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	k := ktmb.New(apiUrl, cfg.AppUrl, cfg.RequestSignature, log, nil, warm)
 
 	k.ApiUrl = cfg.ApiUrl
+	if test == "logout-cached" {
+		return state.logoutCached(ctx, &k)
+	}
 
 	login, err := k.Login(account.Email, account.Password)
 	if err != nil {
