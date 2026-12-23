@@ -92,6 +92,12 @@ func main() {
 		Name: "nitroso-tin",
 		Commands: []*cli.Command{
 			{
+				// one-off: ask zinc to send ONE [TEST] "KTMB wallet is empty" email; never touches redis
+				Name:   "wallet-low-test",
+				Usage:  "send one [TEST] KTMB wallet-empty email through zinc (no redis, no episode keys)",
+				Action: state.WalletLowTest,
+			},
+			{
 				Name:   "ktmb-cost-backfill",
 				Action: state.KtmbCostBackfill,
 				Flags: []cli.Flag{
