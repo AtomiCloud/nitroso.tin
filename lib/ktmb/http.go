@@ -238,7 +238,7 @@ func (k HttpClient[T, Y]) SendWithContext(ctx context.Context, method string, pa
 
 	err = json.Unmarshal(resp, &y)
 	if err != nil {
-		k.logger.Error().Err(err).Str("body", string(resp)).Msg("Failed to decode response")
+		k.logger.Error().Err(err).Int("bytes", len(resp)).Msg("Failed to decode response") // never the body: a login answer holds the token
 		return y, err
 	}
 	return y, nil

@@ -69,7 +69,11 @@ func (c *Check) reserve(ctx context.Context) answer {
 	res, err := c.api.ReserveContext(cctx, c.train.UserData, c.train.AppInfo, c.train.SearchData, c.train.TripData)
 	a := answer{took: time.Since(start), at: time.Now()}
 	text := strings.Join(res.Messages, " | ")
+	var refused *ktmb.HttpStatusError
 	switch m := limitText.FindStringSubmatch(text); {
+	case errors.As(err, &refused):
+		a.kind = "unknown" // 403, 429, 5xx: KTMB does not want this
+		c.log.Error().Int("httpStatus", refused.StatusCode).Msg("Reserve refused")
 	case err != nil:
 		a.kind = "error"
 		c.mu.Lock()
@@ -107,9 +111,13 @@ func (c *Check) cancelOne(ctx context.Context) error {
 	}
 	hold := c.holds[0]
 	c.mu.Unlock()
+	return c.cancelHold(ctx, hold)
+}
+
+func (c *Check) cancelHold(ctx context.Context, hold string) error {
 	var last error
 	for try := 0; try < 5; try++ {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		res, err := c.api.CancelContext(cctx, c.train.UserData, hold)
 		cancel()
 		if err == nil && res.Status {
@@ -126,18 +134,20 @@ func (c *Check) cancelOne(ctx context.Context) error {
 	return fmt.Errorf("%w: a hold could not be given back: %v", ErrStop, last)
 }
 
-// CancelAll gives every hold back, also after a stop signal
+// CancelAll gives every hold back at the same time, also after a stop signal. A silent
+// KTMB costs about 50 s at most.
 func (c *Check) CancelAll(ctx context.Context) error {
-	var failed error
-	for n := c.Held(); n > 0; n-- {
-		if err := c.cancelOne(ctx); err != nil {
-			failed = err
-			// try the others too: move this one to the end
-			c.mu.Lock()
-			c.holds = append(c.holds[1:], c.holds[0])
-			c.mu.Unlock()
-		}
+	c.mu.Lock()
+	holds := slices.Clone(c.holds)
+	c.mu.Unlock()
+	failures := make([]error, len(holds))
+	var wg sync.WaitGroup
+	for i, hold := range holds {
+		wg.Add(1)
+		go func(i int, hold string) { defer wg.Done(); failures[i] = c.cancelHold(ctx, hold) }(i, hold)
 	}
+	wg.Wait()
+	failed := errors.Join(failures...)
 	if left, unclear := c.Held(), c.unclearCalls(); left > 0 || unclear > 0 {
 		c.log.Error().Int("notGivenBack", left).Int("callsWithoutAnswer", unclear).Msg("HOLDS MAY BE LEFT at KTMB, they end by themselves after some minutes")
 	}
@@ -188,8 +198,14 @@ func count(answers []answer) map[string]int {
 	return kinds
 }
 
-// Limit runs test 1. Its log lines are the result.
-func (c *Check) Limit(ctx context.Context) (err error) {
+// Holds is test A alone: one hold after the other until KTMB refuses, then one back and
+// again. Never two calls at the same time.
+func (c *Check) Holds(ctx context.Context) error { return c.limit(ctx, false) }
+
+// Limit is test A, then calls at the same time, then test A again. Its log lines are the result.
+func (c *Check) Limit(ctx context.Context) error { return c.limit(ctx, true) }
+
+func (c *Check) limit(ctx context.Context, atOnce bool) (err error) {
 	defer func() { err = errors.Join(err, c.CancelAll(ctx)) }()
 	for round := 1; round <= 2; round++ {
 		// a) one hold after the other
@@ -230,6 +246,9 @@ func (c *Check) Limit(ctx context.Context) (err error) {
 		}
 		if err := c.CancelAll(ctx); err != nil {
 			return err
+		}
+		if !atOnce {
+			return nil
 		}
 		// c) no hold, n calls at once; d) k holds and n calls at once
 		for _, t := range [][2]int{{0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {1, 1}, {1, 2}, {1, 3}, {2, 1}, {2, 2}, {2, 3}} {
@@ -288,10 +307,11 @@ func (c *Check) Burst(ctx context.Context, rounds, n int) (err error) {
 				line = line.Int64("refusalP50Ms", refused[len(refused)/2].Milliseconds()).Int64("refusalMaxMs", refused[len(refused)-1].Milliseconds())
 			}
 			line.Msg("RESULT")
-			// some calls without an answer are normal in a burst; a text we do not know is not
-			kinds := count(answers)
-			if kinds["unknown"] > 0 || kinds["full"] > 0 || kinds["error"] > len(answers)/20 {
-				return fmt.Errorf("%w: answers %v", ErrStop, kinds)
+			if len(held) > MaxHolds {
+				return fmt.Errorf("%w: KTMB gave us %d holds", ErrStop, len(held))
+			}
+			if err := bad(answers...); err != nil {
+				return err
 			}
 			if err := c.CancelAll(ctx); err != nil {
 				return err
@@ -316,7 +336,7 @@ func (c *Check) burst(ctx context.Context, atOnce bool, n int) ([]answer, time.T
 			go func() {
 				defer wg.Done()
 				a := c.reserve(ctx)
-				if a.kind == "held" && !atOnce {
+				if a.kind == "held" && !atOnce && ctx.Err() == nil {
 					second.Do(func() { send(n) })
 				}
 				mu.Lock()

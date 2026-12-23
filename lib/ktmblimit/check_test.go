@@ -20,6 +20,8 @@ type fakeApi struct {
 	limit          int
 	running, calls int
 	most           int
+	inCall         int
+	together       int // most Reserve calls at the same time
 	held           map[string]bool
 	say            string // answers this text after sayAfter calls
 	sayAfter       int
@@ -29,11 +31,17 @@ type fakeApi struct {
 func (f *fakeApi) ReserveContext(_ context.Context, _, _, _, _ string) (res ktmb.GenericRes[ktmb.ReserveRes], err error) {
 	f.mu.Lock()
 	f.calls++
+	f.inCall++
+	f.together = max(f.together, f.inCall)
+	defer func() { f.mu.Lock(); f.inCall--; f.mu.Unlock() }()
 	id := fmt.Sprint(f.calls)
 	if f.say != "" && f.calls > f.sayAfter {
 		f.mu.Unlock()
 		if f.say == "timeout" {
 			return res, errors.New("timeout")
+		}
+		if f.say == "429" {
+			return res, &ktmb.HttpStatusError{StatusCode: 429}
 		}
 		res.Messages = []string{f.say}
 		return res, nil
@@ -48,10 +56,10 @@ func (f *fakeApi) ReserveContext(_ context.Context, _, _, _, _ string) (res ktmb
 	f.mu.Unlock()
 	time.Sleep(5 * time.Millisecond)
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.running--
 	f.held[id] = true
 	f.most = max(f.most, len(f.held))
+	f.mu.Unlock()
 	res.Status, res.Data.BookingData = true, id
 	return res, nil
 }
@@ -71,7 +79,7 @@ func (f *fakeApi) CancelContext(_ context.Context, _, hold string) (res ktmb.Gen
 func run(f *fakeApi, test func(*Check) error) (string, error) {
 	f.held = map[string]bool{}
 	var out bytes.Buffer
-	log := zerolog.New(&out)
+	log := zerolog.New(zerolog.SyncWriter(&out))
 	c := New(f, Train{}, Pauses{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond}, &log)
 	err := test(c)
 	return out.String(), err
@@ -96,6 +104,25 @@ func TestLimit(t *testing.T) {
 	}
 }
 
+func TestHoldsNeverSendsTwoCallsAtOnce(t *testing.T) {
+	f := &fakeApi{limit: 3}
+	out, err := run(f, func(c *Check) error { return c.Holds(context.Background()) })
+	if err != nil || len(f.held) != 0 || f.together != 1 || f.calls != 5 {
+		t.Errorf("err %v, %d holds left, %d calls at once, %d calls", err, len(f.held), f.together, f.calls)
+	}
+	if !strings.Contains(out, `"holdsBefore":3,"answer":"limit(3)"`) || !strings.Contains(out, "b after a cancel") {
+		t.Errorf("log: %s", out)
+	}
+}
+
+func TestBurstStopsWhenKtmbGivesTooManyHolds(t *testing.T) {
+	f := &fakeApi{limit: 30}
+	_, err := run(f, func(c *Check) error { return c.Burst(context.Background(), 3, 20) })
+	if !errors.Is(err, ErrStop) || len(f.held) != 0 || f.calls > 40 {
+		t.Errorf("err %v, %d holds left, %d calls", err, len(f.held), f.calls)
+	}
+}
+
 func TestBurst(t *testing.T) {
 	f := &fakeApi{limit: 3}
 	out, err := run(f, func(c *Check) error { return c.Burst(context.Background(), 2, 20) })
@@ -113,7 +140,7 @@ func TestItStopsAndGivesEverythingBack(t *testing.T) {
 		"burst": func(c *Check) error { return c.Burst(context.Background(), 5, 20) },
 	}
 	for name, test := range tests {
-		for _, say := range []string{"Service blocked", "timeout", "Not enough seat for onward trip."} {
+		for _, say := range []string{"Service blocked", "timeout", "429", "Not enough seat for onward trip."} {
 			f := &fakeApi{limit: 3, say: say, sayAfter: 2}
 			out, err := run(f, test)
 			if !errors.Is(err, ErrStop) || len(f.held) != 0 {

@@ -66,7 +66,7 @@ func (c *Check) LastSeat(ctx context.Context, rounds int, seats func(context.Con
 			line = line.Int64("burstToHeldMs", answers[held].at.Sub(burstStart).Milliseconds()).Int64("cancelToHeldMs", answers[held].at.Sub(cancelSent).Milliseconds())
 		}
 		line.Bool("weGotIt", held >= 0).Msg("RESULT")
-		if kinds := count(answers); kinds["unknown"] > 0 || kinds["error"] > len(answers)/20 {
+		if kinds := count(answers); kinds["unknown"] > 0 || kinds["error"] > 0 {
 			return fmt.Errorf("%w: answers %v", ErrStop, kinds)
 		}
 		if held < 0 {

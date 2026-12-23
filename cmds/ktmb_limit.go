@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 // account of this environment, to measure KTMB's session limit. It never pays.
 //
 //	balance  login, print the wallet balance, logout
-//	limit    how many holds and running calls KTMB allows
+//	holds    one hold after another (8 at most), one back, again: never two calls at once
+//	limit    the same, and then 2 to 6 calls at once
 //	burst    two seats: 2 x calls at once against calls, then calls again after the first hold
 //	lastseat a train with exactly 1 free seat: hold it, cancel, and see how fast it comes back
 //
@@ -29,15 +31,27 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	cfg := state.Config.Ktmb
 	account := state.Config.Enricher
 	test := c.String("test")
-	if !slices.Contains([]string{"balance", "limit", "burst", "lastseat"}, test) {
-		return fmt.Errorf("unknown test '%s'", test)
+	// only the reviewed tests; limit, burst and lastseat follow
+	if !slices.Contains([]string{"balance", "holds"}, test) {
+		return fmt.Errorf("test '%s' is not cleared", test)
 	}
 	// the account has to be named: a pod with the wrong secret must not touch another one
 	if account.Email == "" || account.Email != c.String("account") {
 		return errors.New("--account is not the enricher account of this environment")
 	}
-	if app := state.Config.App; app.Landscape == "raichu" {
-		return errors.New("not on production")
+	// pikachu = staging, lapras = local. Without its own configmap a pod falls back to the default
+	// account, which is not a test account: only BunnyBooker's staging address is allowed.
+	switch landscape := state.Config.App.Landscape; {
+	case landscape == "lapras":
+	case landscape == "pikachu" && strings.HasSuffix(account.Email, "@bunnybooker.com"):
+	default:
+		return errors.New("only with the staging account on pikachu")
+	}
+	if test != "balance" && (c.String("date") == "" || len(c.String("time")) != 5) {
+		return errors.New("--date yyyy-mm-dd and --time hh:mm are needed")
+	}
+	if c.Int64("min-seats") < 50 || c.Int("rounds") < 1 || c.Int("rounds") > 10 || c.Int("calls") < 1 || c.Int("calls") > 350 {
+		return errors.New("min-seats at least 50, rounds 1 to 10, calls 1 to 350")
 	}
 
 	ctx, stop := signal.NotifyContext(c.Context, syscall.SIGINT, syscall.SIGTERM)
@@ -59,18 +73,19 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 		return fmt.Errorf("login refused: %v", login.Messages)
 	}
 	user := login.Data.UserData
-	log.Info().Float64("balance", login.Data.EWalletAmount).Str("currency", login.Data.EWalletCurrency).Msg("Logged in")
-	defer func() {
+	logout := sync.OnceValue(func() error {
 		for try := 0; try < 3; try++ {
 			if out, e := k.Logout(user); e == nil && out.Status {
 				log.Info().Msg("logged out")
-				return
+				return nil
 			}
 			time.Sleep(time.Second)
 		}
 		log.Error().Msg("NOT LOGGED OUT")
-		err = errors.Join(err, errors.New("not logged out"))
-	}()
+		return errors.New("not logged out")
+	})
+	defer func() { err = errors.Join(err, logout()) }()
+	log.Info().Float64("balance", login.Data.EWalletAmount).Str("currency", login.Data.EWalletCurrency).Msg("Logged in")
 	if test == "balance" {
 		return nil
 	}
@@ -90,6 +105,8 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 		return t.seats, err
 	}
 	switch test {
+	case "holds":
+		err = check.Holds(ctx)
 	case "limit":
 		err = check.Limit(ctx)
 	case "burst":
@@ -98,6 +115,10 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	case "lastseat":
 		time.Sleep(5 * time.Second)
 		err = check.LastSeat(ctx, c.Int("rounds"), seats)
+	}
+
+	if ctx.Err() != nil {
+		return err // stopped: the holds are back, now only the logout
 	}
 
 	// Read back: KTMB has no list of holds, but the free seats of the train show them
