@@ -181,6 +181,23 @@ type ReserverConfig struct {
 	MaintenanceConcurrency int
 	NormalAttempts         int
 	MaintenanceAttempts    int
+
+	// StopAfterWin turns on the new engine: a win stops the tries of every pod once each
+	// booking has a seat, a seat too many is given back to KTMB at once, and no seat change
+	// is skipped. The first burst stays the same. Default false: each pod works alone.
+	StopAfterWin bool
+	// Experiment limits the new engine to some pods or some hours, to compare the two
+	Experiment ExperimentConfig
+}
+
+// ExperimentConfig is the A/B test of the two engines. Both empty = no test.
+type ExperimentConfig struct {
+	// NewPods are the pods with the new engine (reserver.group, which is the pod name)
+	NewPods []string
+	// BlockMinutes makes all pods change engine together by the clock
+	BlockMinutes int
+	// Seed changes the order of the blocks
+	Seed string
 }
 
 // Enricher
