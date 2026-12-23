@@ -7,6 +7,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/system/config"
 	"github.com/descope/go-sdk/descope/client"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -15,10 +16,18 @@ type CredentialsProvider interface {
 }
 
 type DescopeM2MCredentialProvider struct {
-	client     *client.DescopeClient
-	accessKey  string
+	client    *client.DescopeClient
+	accessKey string
+
+	// mu guards the cached token + expiry PAIR only. It is never held across
+	// the Descope exchange: a hung exchange (say, in the background owner
+	// alert) must not block the buy loop.
+	mu         sync.Mutex
 	token      *string
 	expiration *int64
+
+	// exchange fetches a fresh token; nil = the real Descope exchange (tests inject a fake)
+	exchange func(ctx context.Context) (string, int64, error)
 }
 
 func NewDescopeM2MCredentialProvider(cfg config.DescopeConfig) (CredentialsProvider, error) {
@@ -52,26 +61,31 @@ func (d *DescopeM2MCredentialProvider) getTokenRaw(c context.Context) (string, i
 }
 
 func (d *DescopeM2MCredentialProvider) getToken(c context.Context) (string, error) {
-
-	if d.expiration != nil {
-
-		exp := time.Unix(*d.expiration, 0)
-		now := time.Now()
-		isExpired := now.After(exp)
-
-		if !isExpired {
-			return *d.token, nil
-		}
-
+	// read the pair under the lock, then release it
+	d.mu.Lock()
+	if d.expiration != nil && d.token != nil && !time.Now().After(time.Unix(*d.expiration, 0)) {
+		token := *d.token
+		d.mu.Unlock()
+		return token, nil
 	}
+	d.mu.Unlock()
 
-	token, expiration, err := d.getTokenRaw(c)
+	// the exchange runs WITHOUT the lock
+	exchange := d.exchange
+	if exchange == nil {
+		exchange = d.getTokenRaw
+	}
+	token, expiration, err := exchange(c)
 	if err != nil {
 		return "", err
 	}
+
+	// store the new pair under the lock
+	d.mu.Lock()
 	d.token = &token
 	d.expiration = &expiration
-	return *d.token, nil
+	d.mu.Unlock()
+	return token, nil
 }
 
 func (d *DescopeM2MCredentialProvider) RequestEditor() func(ctx context.Context, req *http.Request) error {
