@@ -78,6 +78,7 @@ func NewWins(base *redis.Client, logger *zerolog.Logger) *Wins {
 	o.DialTimeout, o.ReadTimeout, o.WriteTimeout, o.PoolTimeout = winsTimeout, winsTimeout, winsTimeout, winsTimeout
 	o.ContextTimeoutEnabled = true
 	o.MaxRetries = -1
+	o.Dialer = nil // the one of base keeps the long limit, and a TLS connect listens only to that
 	return &Wins{rds: redis.NewClient(&o), logger: logger, trains: map[string]*trainWins{}}
 }
 
