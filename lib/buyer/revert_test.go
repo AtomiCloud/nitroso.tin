@@ -53,6 +53,12 @@ func (h *revertHarness) client(t *testing.T) *Client {
 	t.Helper()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1.0/Ops/ktmb-wallet-low" {
+			// the once-per-episode owner alert: not part of the revert order under test
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"recipients":1}`))
+			return
+		}
 		if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/revert/") {
 			t.Errorf("unexpected zinc call %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
