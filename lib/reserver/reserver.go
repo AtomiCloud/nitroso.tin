@@ -2,6 +2,7 @@ package reserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
 	"github.com/AtomiCloud/nitroso-tin/lib/enricher"
@@ -11,6 +12,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/system/telemetry"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,7 +31,19 @@ type Client struct {
 	otelConfigurator *telemetry.OtelConfigurator
 	psm              string
 	loc              *time.Location
+	// arm says which engine a seat change gets (reserver.stopAfterWin, reserver.experiment)
+	arm func(time.Time) string
+	// wins is nil unless reserver.stopAfterWin is on
+	wins *Wins
+	// demand is the newest count, for the tries that run beside the main loop
+	demand atomic.Pointer[Count]
 }
+
+// errNotNeeded: KTMB gave the seat, but every booking already had one
+var errNotNeeded = errors.New("seat not needed, given back")
+
+// giveBackTimeout bounds the KTMB cancel of a seat nobody needs
+const giveBackTimeout = 5 * time.Second
 
 type DiffNormalizer struct {
 	Count   int
@@ -72,7 +86,37 @@ func New(k ktmb.Ktmb, logger *zerolog.Logger, mainRedis, streamRedis *otelredis.
 		encr:             encr,
 		psm:              psm,
 		loc:              loc,
+		arm:              func(time.Time) string { return armOld },
 	}
+}
+
+// WithWins turns on the new engine for the seat changes the settings give it
+func (c *Client) WithWins(w *Wins, cfg config.ReserverConfig) error {
+	arm, err := newArm(cfg)
+	if err != nil {
+		return err
+	}
+	c.wins, c.arm = w, arm
+	return nil
+}
+
+// updateDemand keeps a private copy of the count for the tries (only when they need it)
+func (c *Client) updateDemand(count Count) {
+	if c.wins == nil {
+		return
+	}
+	c.wins.NewDemand()
+	own := copyCount(count)
+	c.demand.Store(&own)
+}
+
+// enough says that a running try may stop: every needed seat of the train is won already
+func (c *Client) enough(ctx context.Context, arm, direction, date, t string) bool {
+	if arm != armNew {
+		return false
+	}
+	demand := (*c.demand.Load())[direction][date][t]
+	return c.wins.Open(ctx, slotKey(direction, date, t)) >= demand
 }
 
 func (c *Client) Start(ctx context.Context) error {
@@ -82,6 +126,7 @@ func (c *Client) Start(ctx context.Context) error {
 
 	var loginCache LoginStore = <-c.fromLogin
 	var counterCache Count = <-c.fromCount
+	c.updateDemand(counterCache)
 
 	deferred := make([]DeferredBuy, 0)
 
@@ -90,6 +135,7 @@ func (c *Client) Start(ctx context.Context) error {
 		select {
 		case counter := <-c.fromCount:
 			counterCache = counter
+			c.updateDemand(counter)
 			c.logger.Info().
 				Msg("counter updated")
 		case login := <-c.fromLogin:
@@ -111,6 +157,7 @@ func (c *Client) Start(ctx context.Context) error {
 		case diff := <-c.fromDiff:
 			diffTime := fmt.Sprintf("%s:00", diff.Time)
 			now := time.Now()
+			arm := c.arm(now)
 
 			newDiff := DiffNormalizer{
 				Count:   diff.Delta.Count,
@@ -128,14 +175,14 @@ func (c *Client) Start(ctx context.Context) error {
 			prevLatest := normalizer[diff.Direction][diff.Date][diffTime]
 			if prevLatest != nil {
 				// if the latest diff is less than 500ms ago, skip
-				if now.Sub(prevLatest.Instant) < time.Millisecond*600 {
+				if arm == armOld && now.Sub(prevLatest.Instant) < time.Millisecond*600 {
 					// update the latest diff
 					normalizer[diff.Direction][diff.Date][diffTime] = &newDiff
 					continue
 				}
 			}
 
-			c.logger.Info().Any("diff", diff).Any("newDiff", newDiff).Msg("Diff received")
+			c.logger.Info().Str("arm", arm).Any("diff", diff).Any("newDiff", newDiff).Msg("Diff received")
 
 			// update the latest diff
 			normalizer[diff.Direction][diff.Date][diffTime] = &newDiff
@@ -147,13 +194,16 @@ func (c *Client) Start(ctx context.Context) error {
 
 			// what we need
 			needed := counterCache[diff.Direction][diff.Date][diffTime]
+			if arm == armNew {
+				needed -= c.wins.Open(ctx, slotKey(diff.Direction, diff.Date, diffTime))
+			}
 
 			// what we should buy, should be min(needed, diff.Delta.Count)
 			buy := needed
 			if diff.Delta.Delta < needed {
 				buy = diff.Delta.Delta
 			}
-			c.logger.Info().Msgf("Need to reserve %d tickets and there are %d tickets available. We will attempt to buy %d tickets.", needed, diff.Delta.Delta, buy)
+			c.logger.Info().Str("arm", arm).Msgf("Need to reserve %d tickets and there are %d tickets available. We will attempt to buy %d tickets.", needed, diff.Delta.Delta, buy)
 
 			// foreach, we buy
 			for i := 0; i < buy; i++ {
@@ -195,6 +245,7 @@ func (c *Client) reserveProcess(ctx context.Context, loginCache LoginStore, n ti
 		concurrency = c.reserver.MaintenanceConcurrency
 	}
 
+	arm := c.arm(n)
 	term := make(chan bool, concurrency)
 	for replica := 0; replica < concurrency; replica++ {
 		go func(term chan bool, ct context.Context, replica int, userData, searchData, tripData string) {
@@ -204,7 +255,7 @@ func (c *Client) reserveProcess(ctx context.Context, loginCache LoginStore, n ti
 				return
 			}
 
-			c.logger.Info().Int("replica", replica).Msg("Starting reserve")
+			c.logger.Info().Str("arm", arm).Int("replica", replica).Msg("Starting reserve")
 			for i := 0; i < attempt; i++ {
 				select {
 				case <-term:
@@ -213,11 +264,19 @@ func (c *Client) reserveProcess(ctx context.Context, loginCache LoginStore, n ti
 					c.logger.Info().Int("attempt", i).Str("time", t).Str("date", date).Str("dir", direction).Int("replica", replica).Msg("Re-Emitted Term Signal")
 					return
 				default:
-					err = c.reserve(ct, direction, date, t, userData, searchData, tripData)
+					if c.enough(ct, arm, direction, date, t) {
+						c.logger.Info().Str("arm", arm).Int("attempt", i).Str("time", t).Str("date", date).Str("dir", direction).Int("replica", replica).Msg("Every needed seat is won, stopping")
+						return
+					}
+					err = c.reserve(ct, arm, direction, date, t, userData, searchData, tripData)
+					if errors.Is(err, errNotNeeded) {
+						term <- true
+						return
+					}
 					if err != nil {
-						c.logger.Error().Err(err).Str("time", t).Str("date", date).Str("dir", direction).Int("replica", replica).Int("attempt", i).Msg("Failed to reserve")
+						c.logger.Error().Err(err).Str("arm", arm).Str("time", t).Str("date", date).Str("dir", direction).Int("replica", replica).Int("attempt", i).Msg("Failed to reserve")
 					} else {
-						c.logger.Info().Str("time", t).Str("date", date).Str("dir", direction).Int("attempt", i).Int("replica", replica).Msg("Successfully booked")
+						c.logger.Info().Str("arm", arm).Str("time", t).Str("date", date).Str("dir", direction).Int("attempt", i).Int("replica", replica).Msg("Successfully booked")
 						term <- true
 						c.logger.Info().Str("time", t).Str("date", date).Str("dir", direction).Int("attempt", i).Int("replica", replica).Msg("Emitted Term Signal")
 						return
@@ -277,7 +336,7 @@ func (c *Client) maintenanceOver(t time.Time) (time.Time, error) {
 	return targetTime, nil
 }
 
-func (c *Client) reserve(ctx context.Context, direction, date, t, userData, searchData, tripData string) error {
+func (c *Client) reserve(ctx context.Context, arm, direction, date, t, userData, searchData, tripData string) error {
 
 	reserve, err := c.ktmb.Reserve(userData, c.appInfo, searchData, tripData)
 	if err != nil {
@@ -286,8 +345,20 @@ func (c *Client) reserve(ctx context.Context, direction, date, t, userData, sear
 	}
 	if !reserve.Status {
 		e := fmt.Errorf("failed to reserve")
-		c.logger.Error().Err(e).Strs("errors", reserve.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
+		c.logger.Error().Err(e).Str("arm", arm).Strs("errors", reserve.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
 		return e
+	}
+
+	queued := false
+	if arm == armNew {
+		if c.giveBackIfNotNeeded(ctx, direction, date, t, userData, reserve.Data.BookingData) {
+			return errNotNeeded
+		}
+		defer func() {
+			if !queued {
+				c.wins.Drop(ctx, slotKey(direction, date, t), reserve.Data.BookingData)
+			}
+		}()
 	}
 
 	dto := ReserveDto{
@@ -326,6 +397,29 @@ func (c *Client) reserve(ctx context.Context, direction, date, t, userData, sear
 		c.logger.Error().Err(err).Msg("Failed to add to queue")
 		return err
 	}
-	c.logger.Info().Str("rediscmd", add.String()).Msg("added to queue")
+	queued = true
+	c.logger.Info().Str("arm", arm).Str("rediscmd", add.String()).Msg("added to queue")
 	return nil
+}
+
+// giveBackIfNotNeeded lists the new win, or cancels it at KTMB when other wins already
+// cover the demand. false = keep the seat: it is needed, or we cannot be sure, and then
+// the buyer decides as before (it gives back a seat without a booking).
+func (c *Client) giveBackIfNotNeeded(ctx context.Context, direction, date, t, userData, bookingData string) bool {
+	// the demand is read BEFORE the wins, and updateDemand calls NewDemand BEFORE it stores
+	// the next one: so a win never counts against a demand its booking already left
+	demand := (*c.demand.Load())[direction][date][t]
+	if c.wins.AddIfNeeded(ctx, slotKey(direction, date, t), bookingData, demand) {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
+	defer cancel()
+	res, err := c.ktmb.CancelContext(cctx, userData, bookingData)
+	if err != nil || !res.Status {
+		// it stays off the list: KTMB may have cancelled it, and a dead seat must never count
+		c.logger.Warn().Ctx(ctx).Err(err).Strs("errors", res.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Could not give back a seat nobody needs, leaving it to the buyer")
+		return false
+	}
+	c.logger.Info().Ctx(ctx).Str("arm", armNew).Int("demand", demand).Str("date", date).Str("time", t).Str("dir", direction).Msg("Seat not needed, given back at once")
+	return true
 }
