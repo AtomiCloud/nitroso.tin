@@ -47,6 +47,8 @@ func (state *State) Reserver(c *cli.Context) error {
 	client := reserver.New(k, state.Logger, &mainRedis, &streamRedis, rEncr, state.Config.Reserver, state.Config.Stream, ktmbAppInfo,
 		state.OtelConfigurator, state.Psm, state.Location, loginToReserve, countToReserve, diffToReserve)
 
+	go reserver.LogConnectTime(ctx, mainRedis.Client, state.Logger)
+
 	if state.Config.Reserver.StopAfterWin {
 		wins := reserver.NewWins(mainRedis.Client, state.Logger)
 		defer wins.Close()

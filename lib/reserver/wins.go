@@ -82,6 +82,30 @@ func NewWins(base *redis.Client, logger *zerolog.Logger) *Wins {
 	return &Wins{rds: redis.NewClient(&o), logger: logger, trains: map[string]*trainWins{}}
 }
 
+// LogConnectTime logs how long a new connection to the main Redis takes: connect, TLS,
+// login and one PING, three times. The new engine allows winsTimeout for that, so the
+// numbers must be known before it is turned on.
+func LogConnectTime(ctx context.Context, base *redis.Client, logger *zerolog.Logger) {
+	ms := make([]float64, 0, 3)
+	for i := 0; i < 3; i++ {
+		o := *base.Options()
+		o.Dialer, o.PoolSize, o.MinIdleConns, o.MaxRetries = nil, 1, 0, -1
+		o.DialTimeout, o.ReadTimeout, o.WriteTimeout = 5*time.Second, 5*time.Second, 5*time.Second
+		c := redis.NewClient(&o)
+		start := time.Now()
+		err := c.Ping(ctx).Err()
+		took := time.Since(start)
+		_ = c.Close()
+		if err != nil {
+			// not the error itself: it can name the server
+			logger.Warn().Int64("ms", took.Milliseconds()).Msg("Main Redis connect time: no answer")
+			return
+		}
+		ms = append(ms, float64(took.Microseconds())/1000)
+	}
+	logger.Info().Floats64("ms", ms).Int64("limitMs", winsTimeout.Milliseconds()).Msg("Main Redis connect time")
+}
+
 func (w *Wins) Close() error { return w.rds.Close() }
 
 func slotKey(direction, date, t string) string { return fmt.Sprintf("%s:%s:%s", direction, date, t) }

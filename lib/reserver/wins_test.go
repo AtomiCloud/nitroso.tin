@@ -1,6 +1,7 @@
 package reserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -99,8 +100,13 @@ type rig struct {
 
 func demandOf(n int) Count { return Count{testDir: {testDate: {testTime: n}}} }
 
-// startReserver runs the real loop of one reserver
+// startReserver runs the real loop of one reserver; shared = with the new engine
 func startReserver(t *testing.T, k *fakeKtmb, mr *miniredis.Miniredis, demand int, shared bool) *rig {
+	t.Helper()
+	return startReserverWith(t, k, mr, demand, shared, config.ReserverConfig{StopAfterWin: true})
+}
+
+func startReserverWith(t *testing.T, k *fakeKtmb, mr *miniredis.Miniredis, demand int, shared bool, engine config.ReserverConfig) *rig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -119,7 +125,7 @@ func startReserver(t *testing.T, k *fakeKtmb, mr *miniredis.Miniredis, demand in
 	if shared {
 		r.wins = NewWins(rds, &logger)
 		t.Cleanup(func() { _ = r.wins.Close() })
-		if err := r.client.WithWins(r.wins, config.ReserverConfig{StopAfterWin: true}); err != nil {
+		if err := r.client.WithWins(r.wins, engine); err != nil {
 			t.Fatal(err)
 		}
 		go r.wins.Listen(ctx)
@@ -205,15 +211,11 @@ func TestAWinStopsTheTriesOfEveryPod(t *testing.T) {
 	}
 }
 
-// The burst before the first win is the same in both engines.
 // The control group of the experiment: stopAfterWin is on, but this pod runs the old engine.
 func TestAnOldPodInTheExperimentWorksAsToday(t *testing.T) {
 	mr, k := miniredis.RunT(t), newFakeKtmb(t, 1)
-	r := startReserver(t, k, mr, 1, true)
-	cfg := config.ReserverConfig{Group: "r-0", StopAfterWin: true, Experiment: config.ExperimentConfig{NewPods: []string{"r-6"}}}
-	if err := r.client.WithWins(r.wins, cfg); err != nil {
-		t.Fatal(err)
-	}
+	r := startReserverWith(t, k, mr, 1, true,
+		config.ReserverConfig{Group: "r-0", StopAfterWin: true, Experiment: config.ExperimentConfig{NewPods: []string{"r-6"}}})
 	// another pod has won the only needed seat
 	if !NewWins(redis.NewClient(&redis.Options{Addr: mr.Addr()}), r.client.logger).AddIfNeeded(context.Background(), testSlot, "other", 1) {
 		t.Fatal("the first win counts as spare")
@@ -230,6 +232,7 @@ func TestAnOldPodInTheExperimentWorksAsToday(t *testing.T) {
 	}
 }
 
+// The burst before the first win is the same in both engines.
 func TestTheFirstBurstIsWholeInBothEngines(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		mr, k := miniredis.RunT(t), newFakeKtmb(t, 0)
@@ -354,6 +357,26 @@ func TestANeededSeatIsAlwaysKept(t *testing.T) {
 				t.Errorf("the needed seat is not with the buyer")
 			}
 		})
+	}
+}
+
+func TestTheConnectTimeIsLogged(t *testing.T) {
+	mr := miniredis.RunT(t)
+	log := func(addr string) string {
+		var out bytes.Buffer
+		logger := zerolog.New(&out)
+		c := redis.NewClient(&redis.Options{Addr: addr})
+		defer c.Close()
+		LogConnectTime(context.Background(), c, &logger)
+		return out.String()
+	}
+	if got := log(mr.Addr()); !strings.Contains(got, "\"ms\":[") || !strings.Contains(got, "\"limitMs\":100") {
+		t.Errorf("log: %s", got)
+	}
+	addr := mr.Addr()
+	mr.Close()
+	if got := log(addr); !strings.Contains(got, "no answer") || strings.Contains(got, addr) {
+		t.Errorf("log without a server: %s", got)
 	}
 }
 
