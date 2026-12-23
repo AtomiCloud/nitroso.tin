@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"sync"
 	"time"
 
@@ -199,7 +200,7 @@ func (r *Runner) probeSlot(ctx context.Context, cancelEpoch context.CancelFunc, 
 					continue
 				default:
 					r.logger.Warn().Str("slot", target.Key()).Int("status", statusErr.StatusCode).
-						Str("body", statusErr.Body).Msg("Unclassified KTMB HTTP response")
+						Str("body", safelog.Text(statusErr.Body)).Msg("Unclassified KTMB HTTP response")
 				}
 			}
 			tally.Errors++
