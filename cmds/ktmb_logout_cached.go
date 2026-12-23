@@ -2,9 +2,14 @@ package cmds
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
@@ -15,20 +20,35 @@ import (
 )
 
 // logoutCached ends the KTMB sessions that this environment's tin left in its own Redis:
-// KTMB refuses a second login while one is open. It only reads Redis, so tin has to log in
-// again afterwards. The tokens are never logged.
-func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb) error {
+// KTMB refuses a second login while one is open. It only touches a session that is PROVEN to
+// belong to this environment's account. It only reads Redis, so the dead tokens have to be
+// deleted there before tin runs again. The tokens are never logged.
+func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool) error {
 	cfg := state.Config
 	mainRedis := otelredis.New(cfg.Cache["main"])
 	defer func() { _ = mainRedis.Close() }()
 	encr := encryptor.NewSymEncryptor[ktmb.LoginRes](cfg.Encryptor.Key, state.Logger)
-	sources := []tokenSource{
-		{"login session", func() (string, error) { return mainRedis.Get(ctx, cfg.Ktmb.LoginKey).Result() }},
-		{"user data", func() (string, error) { return mainRedis.Get(ctx, cfg.Enricher.UserDataKey).Result() }},
-		// only the entry of this account, the other accounts of the pool stay as they are
-		{"pool entry", func() (string, error) { return mainRedis.HGet(ctx, cfg.Pool.Key, cfg.Enricher.Email).Result() }},
+	l := logoutCached{
+		account: cfg.Enricher.Email,
+		sources: []tokenSource{
+			{"login session", func() (string, error) { return mainRedis.Get(ctx, cfg.Ktmb.LoginKey).Result() }},
+			{"user data", func() (string, error) { return mainRedis.Get(ctx, cfg.Enricher.UserDataKey).Result() }},
+			// only the entry of this account, the other accounts of the pool stay as they are
+			{"pool entry", func() (string, error) { return mainRedis.HGet(ctx, cfg.Pool.Key, cfg.Enricher.Email).Result() }},
+		},
+		decrypt: encr.Decrypt,
+		// the list of upcoming tickets: a call that only reads
+		tickets: func(token string) (ktmb.GenericRes[json.RawMessage], error) {
+			client := ktmb.NewHttp[ktmb.TicketListReq, ktmb.GenericRes[json.RawMessage]](k.NewApi())
+			return client.SendWithContext(ctx, "POST", "v1/booking/UpcomingShuttleList", ktmb.TicketListReq{Page: 1},
+				map[string]string{"Host": "online-api.ktmb.com.my"}, map[string]string{"userData": token})
+		},
+		logout: k.Logout,
+		dryRun: dryRun,
+		pause:  time.Second,
+		log:    state.Logger,
 	}
-	return logoutTokens(sources, encr.Decrypt, k.Logout, time.Second, state.Logger)
+	return l.run()
 }
 
 type tokenSource struct {
@@ -36,50 +56,152 @@ type tokenSource struct {
 	read func() (string, error)
 }
 
-func logoutTokens(sources []tokenSource, decrypt func(string) (string, error),
-	logout func(string) (ktmb.GenericRes[*interface{}], error), pause time.Duration, log *zerolog.Logger) error {
+type logoutCached struct {
+	account string
+	sources []tokenSource
+	decrypt func(string) (string, error)
+	tickets func(string) (ktmb.GenericRes[json.RawMessage], error)
+	logout  func(string) (ktmb.GenericRes[*interface{}], error)
+	dryRun  bool
+	pause   time.Duration
+	log     *zerolog.Logger
+}
+
+func (l logoutCached) run() error {
 	var tokens []string
 	var failed error
-	for _, source := range sources {
+	for _, source := range l.sources {
 		encrypted, err := source.read()
 		if errors.Is(err, redis.Nil) {
-			log.Info().Str("source", source.name).Msg("nothing cached")
+			l.log.Info().Str("source", source.name).Msg("nothing cached")
 			continue
 		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("could not read the %s: %w", source.name, err))
 			continue
 		}
-		token, err := decrypt(encrypted)
+		token, err := l.decrypt(encrypted)
 		if err != nil || token == "" {
 			failed = errors.Join(failed, fmt.Errorf("could not decrypt the %s", source.name))
 			continue
 		}
-		known := slices.Contains(tokens, token)
-		log.Info().Str("source", source.name).Bool("sameAsBefore", known).Msg("found a session")
-		if !known {
-			tokens = append(tokens, token)
+		n := slices.Index(tokens, token)
+		if n < 0 {
+			tokens, n = append(tokens, token), len(tokens)
 		}
+		l.log.Info().Str("source", source.name).Int("token", n+1).Msg("found a session")
 	}
+
 	ended := 0
 	for i, token := range tokens {
-		var err error
-		for try := 0; try < 3; try++ {
-			var res ktmb.GenericRes[*interface{}]
-			if res, err = logout(token); err == nil && res.Status {
-				ended++
-				break
-			} else if err == nil {
-				// KTMB answered: the session is over already, or it does not know it
-				err = fmt.Errorf("KTMB refused the logout: %v", res.Messages)
-				break
-			}
-			time.Sleep(pause)
+		mine, why := l.isMine(i+1, token)
+		if !mine {
+			l.log.Warn().Msgf("SKIPPED token #%d: %s", i+1, why)
+			continue
 		}
-		if err != nil {
-			failed = errors.Join(failed, fmt.Errorf("session %d: %w", i+1, err))
+		if l.dryRun {
+			l.log.Info().Msgf("token #%d belongs to --account (%s), a run without --dry-run logs it out", i+1, why)
+			continue
+		}
+		if err := l.end(token); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("token #%d: %w", i+1, err))
+			continue
+		}
+		ended++
+	}
+	l.log.Info().Int("sessions", len(tokens)).Bool("dryRun", l.dryRun).Msgf("logged out %d session(s)", ended)
+	return failed
+}
+
+// isMine is only true when the token itself, or KTMB's answer to it, names our account and
+// no other one.
+func (l logoutCached) isMine(n int, token string) (bool, string) {
+	inside := emails(readable(token)...)
+	line := l.log.Info().Int("token", n).Int("length", len(token)).Str("fingerprint", fingerprint(token)).Strs("accountsInTheToken", masked(inside))
+
+	res, err := l.tickets(token)
+	var answered []string
+	if err == nil && res.Status {
+		answered = emails(string(res.Data))
+		var list struct {
+			TotalCount int64 `json:"totalCount"`
+		}
+		_ = json.Unmarshal(res.Data, &list)
+		line = line.Str("ktmb", "accepts it").Int64("upcomingBookings", list.TotalCount).Strs("accountsInTheAnswer", masked(answered))
+	} else if err == nil {
+		line = line.Str("ktmb", "refuses it").Strs("messages", res.Messages)
+	} else {
+		line = line.Str("ktmb", "no usable answer")
+	}
+	line.Msg("Whose session is it")
+
+	// what stands in the token itself counts first: an answer can also name other people
+	for _, found := range [][]string{inside, answered} {
+		if len(found) == 0 {
+			continue
+		}
+		if len(found) == 1 && strings.EqualFold(found[0], l.account) {
+			return true, "proven"
+		}
+		return false, fmt.Sprintf("account %v, not only --account", masked(found))
+	}
+	return false, "account unknown"
+}
+
+func (l logoutCached) end(token string) (err error) {
+	for try := 0; try < 3; try++ {
+		var res ktmb.GenericRes[*interface{}]
+		if res, err = l.logout(token); err == nil {
+			if res.Status {
+				return nil
+			}
+			// KTMB answered: the session is over already, or it does not know it
+			return fmt.Errorf("KTMB refused the logout: %v", res.Messages)
+		}
+		time.Sleep(l.pause)
+	}
+	return err
+}
+
+// fingerprint tells two tokens apart, nobody can get the token back from it
+func fingerprint(token string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))[:8]
+}
+
+// readable is the token as it is, and every part of it that is base64
+func readable(token string) []string {
+	texts := []string{token}
+	for _, part := range append(strings.Split(token, "."), token) {
+		part = strings.TrimRight(part, "=")
+		for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			if raw, err := encoding.DecodeString(part); err == nil {
+				texts = append(texts, string(raw))
+			}
 		}
 	}
-	log.Info().Int("sessions", len(tokens)).Msgf("logged out %d session(s)", ended)
-	return failed
+	return texts
+}
+
+var emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+`)
+
+func emails(texts ...string) []string {
+	var found []string
+	for _, text := range texts {
+		for _, email := range emailPattern.FindAllString(text, -1) {
+			if email = strings.ToLower(email); !slices.Contains(found, email) {
+				found = append(found, email)
+			}
+		}
+	}
+	return found
+}
+
+// masked: k***@g***.com
+func masked(emails []string) []string {
+	out := make([]string, len(emails))
+	for i, email := range emails {
+		name, domain, _ := strings.Cut(email, "@")
+		out[i] = name[:1] + "***@" + domain[:1] + "***" + domain[strings.LastIndex(domain, "."):]
+	}
+	return out
 }

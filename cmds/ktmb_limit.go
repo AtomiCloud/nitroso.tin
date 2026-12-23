@@ -19,7 +19,8 @@ import (
 // KtmbLimitTest holds seats of a nearly empty train for some seconds with the enricher
 // account of this environment, to measure KTMB's session limit. It never pays.
 //
-//	logout-cached  end the sessions that tin left in this environment's Redis, no login
+//	logout-cached  end the sessions that tin left in this environment's Redis, no login. Only
+//	               those that are proven to be of --account; --dry-run only says whose they are
 //	balance  login, print the wallet balance, logout
 //	holds    one hold after another (8 at most), one back, again: never two calls at once
 //	limit    the same, and then 2 to 6 calls at once
@@ -50,6 +51,9 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 	if test != "logout-cached" && test != "balance" && (c.String("date") == "" || len(c.String("time")) != 5) {
 		return errors.New("--date yyyy-mm-dd and --time hh:mm are needed")
 	}
+	if c.Bool("dry-run") && test != "logout-cached" {
+		return errors.New("--dry-run is only for logout-cached")
+	}
 	if c.Int64("min-seats") < 50 || c.Int("rounds") < 1 || c.Int("rounds") > 10 || c.Int("calls") < 1 || c.Int("calls") > 350 {
 		return errors.New("min-seats at least 50, rounds 1 to 10, calls 1 to 350")
 	}
@@ -72,7 +76,7 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 
 	k.ApiUrl = cfg.ApiUrl
 	if test == "logout-cached" {
-		return state.logoutCached(ctx, &k)
+		return state.logoutCached(ctx, &k, c.Bool("dry-run"))
 	}
 
 	login, err := k.Login(account.Email, account.Password)

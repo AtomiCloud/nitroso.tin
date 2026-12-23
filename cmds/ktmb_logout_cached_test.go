@@ -2,7 +2,10 @@ package cmds
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,50 +14,87 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func TestLogoutTokens(t *testing.T) {
+func TestLogoutCached(t *testing.T) {
 	is := func(value string, err error) func() (string, error) {
 		return func() (string, error) { return value, err }
 	}
-	decrypt := func(s string) (string, error) {
-		if s == "broken" {
-			return "", errors.New("cannot decrypt")
-		}
-		return "token-" + s, nil
+	jwt := func(email string) string {
+		return "head." + base64.RawURLEncoding.EncodeToString([]byte(`{"email":"`+email+`","n":1}`)) + ".sign"
+	}
+	mine, prod := jwt("Me@staging.com"), jwt("owner@prod.com")
+	// what KTMB's ticket list says for a token that says nothing itself
+	answers := map[string]string{
+		"opaque-mine":  `{"totalCount":0,"shareBookingEmail":"me@staging.com"}`,
+		"opaque-prod":  `{"totalCount":200,"shareBookingEmail":"owner@prod.com"}`,
+		"opaque-both":  `{"shareBookingEmail":"owner@prod.com","x":"me@staging.com"}`,
+		"opaque-quiet": `{"totalCount":3}`,
 	}
 	for name, tc := range map[string]struct {
-		sources []tokenSource
-		down    int  // KTMB is not reachable for this many calls
-		refuse  bool // KTMB says no
-		calls   int
-		log     string
-		fails   bool
+		tokens []string // "" = nothing cached, "broken" = cannot be decrypted
+		dryRun bool
+		down   int  // KTMB does not answer this many logouts
+		refuse bool // KTMB says no to the logout
+		out    []string
+		log    string
+		fails  bool
 	}{
-		"the same token twice, one missing": {[]tokenSource{{"a", is("1", nil)}, {"b", is("1", nil)}, {"c", is("", redis.Nil)}}, 0, false, 1, "logged out 1 session(s)", false},
-		"two sessions":                      {[]tokenSource{{"a", is("1", nil)}, {"b", is("2", nil)}}, 0, false, 2, "logged out 2 session(s)", false},
-		"nothing cached":                    {[]tokenSource{{"a", is("", redis.Nil)}}, 0, false, 0, "logged out 0 session(s)", false},
-		"KTMB down twice":                   {[]tokenSource{{"a", is("1", nil)}}, 2, false, 3, "logged out 1 session(s)", false},
-		"KTMB refuses":                      {[]tokenSource{{"a", is("1", nil)}}, 0, true, 1, "logged out 0 session(s)", true},
-		"one unreadable, the other goes on": {[]tokenSource{{"a", is("broken", nil)}, {"b", is("", errors.New("redis"))}, {"c", is("2", nil)}}, 0, false, 1, "logged out 1 session(s)", true},
+		"ours, the same twice":            {tokens: []string{mine, mine, ""}, out: []string{mine}, log: "logged out 1 session(s)"},
+		"dry run":                         {tokens: []string{mine}, dryRun: true, log: "belongs to --account"},
+		"production's is never touched":   {tokens: []string{prod, mine}, out: []string{mine}, log: "SKIPPED token #1: account [o***@p***.com]"},
+		"ours by KTMB's answer":           {tokens: []string{"opaque-mine"}, out: []string{"opaque-mine"}, log: "logged out 1 session(s)"},
+		"production's by KTMB's answer":   {tokens: []string{"opaque-prod"}, log: "SKIPPED token #1"},
+		"two accounts in the answer":      {tokens: []string{"opaque-both"}, log: "SKIPPED token #1"},
+		"KTMB does not say whose":         {tokens: []string{"opaque-quiet"}, log: "account unknown"},
+		"KTMB refuses the token":          {tokens: []string{"opaque-dead"}, log: "account unknown"},
+		"KTMB down":                       {tokens: []string{"opaque-down"}, log: "account unknown"},
+		"nothing cached":                  {tokens: []string{""}, log: "logged out 0 session(s)"},
+		"logout works at the third try":   {tokens: []string{mine}, down: 2, out: []string{mine, mine, mine}, log: "logged out 1 session(s)"},
+		"logout refused":                  {tokens: []string{mine}, refuse: true, out: []string{mine}, log: "logged out 0 session(s)", fails: true},
+		"one unreadable, the next one ok": {tokens: []string{"broken", mine}, out: []string{mine}, log: "logged out 1 session(s)", fails: true},
 	} {
 		var out bytes.Buffer
 		log := zerolog.New(&out)
-		calls := 0
-		err := logoutTokens(tc.sources, decrypt, func(token string) (res ktmb.GenericRes[*interface{}], err error) {
-			calls++
-			if !strings.HasPrefix(token, "token-") {
-				t.Errorf("%s: logout with '%s'", name, token)
-			}
-			if calls <= tc.down {
-				return res, errors.New("down")
-			}
-			res.Status = !tc.refuse
-			return res, nil
-		}, 0, &log)
-		if calls != tc.calls || (err != nil) != tc.fails || !strings.Contains(out.String(), tc.log) {
-			t.Errorf("%s: %d calls, err %v, log %s", name, calls, err, out.String())
+		var ended []string
+		l := logoutCached{account: "me@staging.com", dryRun: tc.dryRun, log: &log,
+			decrypt: func(s string) (string, error) {
+				if s == "broken" {
+					return "", errors.New("cannot decrypt")
+				}
+				return s, nil
+			},
+			tickets: func(token string) (res ktmb.GenericRes[json.RawMessage], err error) {
+				if token == "opaque-down" {
+					return res, errors.New("down")
+				}
+				if data, ok := answers[token]; ok {
+					res.Status, res.Data = true, json.RawMessage(data)
+				}
+				return res, nil
+			},
+			logout: func(token string) (res ktmb.GenericRes[*interface{}], err error) {
+				ended = append(ended, token)
+				if len(ended) <= tc.down {
+					return res, errors.New("down")
+				}
+				res.Status = !tc.refuse
+				return res, nil
+			},
 		}
-		if strings.Contains(out.String(), "token-") || err != nil && strings.Contains(err.Error(), "token-") {
-			t.Errorf("%s: a token is in the log", name)
+		for _, token := range tc.tokens {
+			if token == "" {
+				l.sources = append(l.sources, tokenSource{"x", is("", redis.Nil)})
+			} else {
+				l.sources = append(l.sources, tokenSource{"x", is(token, nil)})
+			}
+		}
+		err := l.run()
+		if !slices.Equal(ended, tc.out) || (err != nil) != tc.fails || !strings.Contains(out.String(), tc.log) {
+			t.Errorf("%s: logged out %d tokens, err %v, log %s", name, len(ended), err, out.String())
+		}
+		for _, secret := range []string{mine, prod, "opaque-", "staging.com", "prod.com"} {
+			if strings.Contains(out.String(), secret) {
+				t.Errorf("%s: '%s' is in the log", name, secret)
+			}
 		}
 	}
 }
