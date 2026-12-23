@@ -89,7 +89,8 @@ func testRunner(k *fakeKTMB, store probeStore, cfg config.ProberConfig, captured
 	logger := zerolog.Nop()
 	runner := &Runner{
 		ktmb: k, store: store, encryptor: fakeReserveEncryptor{}, config: cfg,
-		location: time.UTC, logger: &logger,
+		// noon: never in the maintenance hour of KTMB, whenever the tests run
+		location: time.UTC, now: func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) }, logger: &logger,
 	}
 	runner.writeTally = func(_ context.Context, tally JobTally) error {
 		*captured = tally
