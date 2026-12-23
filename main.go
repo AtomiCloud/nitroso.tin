@@ -197,7 +197,6 @@ func main() {
 
 					state.Logger.Info().
 						Str("endpoint", endpoint).
-						Str("AccessKey", state.Config.Auth.Descope.DescopeAccessKey).
 						Str("DescopeId", state.Config.Auth.Descope.DescopeId).
 						Msg("Starting manual buy")
 
