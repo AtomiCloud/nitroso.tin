@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"io"
 	"net/http"
 	"strings"
@@ -62,15 +63,14 @@ type Summary struct {
 }
 
 type Client struct {
-	zinc      zincClient
-	ktmb      ticketClient
-	session   sessionProvider
-	logger    *zerolog.Logger
-	email     string
-	password  string
-	options   Options
-	sleep     func(context.Context, time.Duration) error
-	rawDumped bool
+	zinc     zincClient
+	ktmb     ticketClient
+	session  sessionProvider
+	logger   *zerolog.Logger
+	email    string
+	password string
+	options  Options
+	sleep    func(context.Context, time.Duration) error
 }
 
 func New(zincClient zincClient, ktmbClient ticketClient, session sessionProvider, logger *zerolog.Logger, email, password string, options Options) *Client {
@@ -254,9 +254,9 @@ func (c *Client) process(ctx context.Context, userData string, item zinc.Booking
 	}
 	if !ticket.Status {
 		if isInvalidSession(ticket.Messages) {
-			return fmt.Errorf("%w: %s", errInvalidSession, strings.Join(ticket.Messages, ", "))
+			return fmt.Errorf("%w: %s", errInvalidSession, redact.Messages(ticket.Messages))
 		}
-		return fmt.Errorf("get KTMB ticket: %s", strings.Join(ticket.Messages, ", "))
+		return fmt.Errorf("get KTMB ticket: %s", redact.Messages(ticket.Messages))
 	}
 	booking, err := bookingFrom(ticket.Data, item.BookingNo)
 	if err != nil {
@@ -302,21 +302,10 @@ func (c *Client) processRefund(ctx context.Context, userData string, item zinc.B
 	}
 	if !rawTicket.Status {
 		if isInvalidSession(rawTicket.Messages) {
-			return fmt.Errorf("%w: %s", errInvalidSession, strings.Join(rawTicket.Messages, ", "))
+			return fmt.Errorf("%w: %s", errInvalidSession, redact.Messages(rawTicket.Messages))
 		}
-		return fmt.Errorf("get raw KTMB ticket: %s", strings.Join(rawTicket.Messages, ", "))
+		return fmt.Errorf("get raw KTMB ticket: %s", redact.Messages(rawTicket.Messages))
 	}
-	if c.options.DryRun && !c.rawDumped {
-		encoded, marshalErr := json.Marshal(rawTicket)
-		if marshalErr == nil {
-			c.logger.Debug().RawJSON("ktmbResponse", encoded).
-				Str("bookingId", item.Id.String()).
-				Str("bookingNo", item.BookingNo).
-				Msg("Raw KTMB GetTicket response for refund probe")
-		}
-		c.rawDumped = true
-	}
-
 	amount, currency, rawFound := refundFromRaw(rawTicket.Data, item.TicketNo)
 	var typed ktmb.GetTicketRes
 	if err := json.Unmarshal(rawTicket.Data, &typed); err != nil {
@@ -341,9 +330,9 @@ func (c *Client) processRefund(ctx context.Context, userData string, item zinc.B
 				c.logger.Warn().Err(policyErr).Str("bookingNo", item.BookingNo).Msg("KTMB refund-policy probe failed")
 			} else if !policy.Status {
 				if isInvalidSession(policy.Messages) {
-					return fmt.Errorf("%w: %s", errInvalidSession, strings.Join(policy.Messages, ", "))
+					return fmt.Errorf("%w: %s", errInvalidSession, redact.Messages(policy.Messages))
 				}
-				c.logger.Debug().Strs("messages", policy.Messages).Str("bookingNo", item.BookingNo).Msg("KTMB refund-policy probe rejected the already-refunded ticket")
+				c.logger.Debug().Int("messageCount", len(policy.Messages)).Str("bookingNo", item.BookingNo).Msg("KTMB refund-policy probe rejected the already-refunded ticket")
 			} else if policyAmount, policyCurrency, ok := refundFromPolicy(policy.Data, item.TicketNo); ok {
 				amount, currency, rawFound = policyAmount, policyCurrency, true
 			}

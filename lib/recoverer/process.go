@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"io"
 	"net/http"
 	"strings"
@@ -256,7 +257,7 @@ func (c *Client) ticketState(ctx context.Context, m foundTicket) (ticketLiveness
 	if isKtmbCancelled(body) {
 		return ticketCancelled, nil, nil
 	}
-	return 0, nil, fmt.Errorf("KTMB answered an unrecognised non-PDF for ticket %s (%d bytes: %q), will retry", m.BookingNo, len(body), preview(body))
+	return 0, nil, fmt.Errorf("KTMB answered an unrecognised non-PDF for ticket %s (%s), will retry", m.BookingNo, redact.Body(string(body)))
 }
 
 // recycleOrDuplicate asks zinc to recycle a Recovering booking back to Pending
@@ -321,7 +322,7 @@ func (c *Client) recycleOrDuplicate(ctx context.Context, l zerolog.Logger, booki
 	case http.StatusBadRequest:
 		// state changed under us (no longer Recovering) — drop the item; the
 		// sweep re-derives from zinc if the booking still needs attention
-		l.Warn().Str("body", string(body)).
+		l.Warn().Int("bodyBytes", len(body)).
 			Msg("Recycle rejected: booking state changed under us, dropping recover item")
 		return nil
 	default:
@@ -392,7 +393,7 @@ func (c *Client) forceComplete(ctx context.Context, bookingId, bookingNo, ticket
 		// KTMB answered 2xx with something that is not a ticket (an error body,
 		// e.g. for a cancelled ticket). Uploading it only earns an opaque zinc
 		// 500 ("Unknown file format"); fail here with what KTMB actually said.
-		err := fmt.Errorf("KTMB did not return a ticket PDF for booking %s ticket %s (%d bytes: %q)", bookingNo, ticketNo, len(pdf), preview(pdf))
+		err := fmt.Errorf("KTMB did not return a ticket PDF for booking %s ticket %s (%s)", bookingNo, ticketNo, redact.Body(string(pdf)))
 		c.logger.Error().Ctx(ctx).Err(err).Str("bookingNo", bookingNo).Msg("Printed ticket is not a PDF, not completing")
 		return err
 	}
@@ -407,14 +408,6 @@ func isPDF(b []byte) bool {
 }
 
 // preview returns a short, printable prefix of a non-PDF body for logs
-func preview(b []byte) string {
-	const max = 160
-	if len(b) > max {
-		b = b[:max]
-	}
-	return strings.ToValidUTF8(string(b), "?")
-}
-
 func (c *Client) completeBooking(ctx context.Context, bookingId, bookingNo, ticketNo string, pdf []byte) error {
 	id, err := uuid.Parse(bookingId)
 	if err != nil {

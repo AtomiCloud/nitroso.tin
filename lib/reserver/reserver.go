@@ -286,7 +286,7 @@ func (c *Client) reserve(ctx context.Context, direction, date, t, userData, sear
 	}
 	if !reserve.Status {
 		e := fmt.Errorf("failed to reserve")
-		c.logger.Error().Err(e).Strs("errors", reserve.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
+		c.logger.Error().Err(e).Int("messageCount", len(reserve.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
 		return e
 	}
 

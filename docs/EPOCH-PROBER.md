@@ -359,8 +359,12 @@ loop until deadline or holds == needed:
 
 - **Phase 0 — validate (§10)** on pichu by enabling only `spawner.enabled` while
   `prober.dryRun: true` remains set. Inspect the spawned `tin-prober-*` Job logs for
-  verbatim `Unclassified KTMB Reserve response` messages and the per-slot tallies;
-  use those messages to tighten the response patterns before enabling queue pushes.
+  `Unclassified KTMB Reserve response` entries and the per-slot tallies. For privacy,
+  KTMB `messages` and response bodies are **no longer logged** — those entries carry only
+  `messageCount` / `bodyBytes`, so use them to see _how often_ a response goes unclassified,
+  and capture the exact wording out-of-band (reproduce the probe against KTMB from a
+  scratch client with a throwaway/test account, never from production logs) before
+  tightening the response patterns and enabling queue pushes.
   (The rate-limit axis, §10.2, is already verified.)
 - **Phase 1 — build behind a mode flag.** `reserver.mode: delta | probe` is NOT
   needed — instead the spawner and prober ship as new modules while the old
@@ -383,7 +387,7 @@ loop until deadline or holds == needed:
 
 ## 10. Phase-0 validation checklist (unknowns the repos cannot answer)
 
-1. **Sold-out `Reserve` wording**: exact `messages` text when a slot has no seats
+1. **Sold-out `Reserve` wording**: exact `messages` text (captured out-of-band; logs only carry `messageCount`) when a slot has no seats
    → seeds `soldOutPatterns`. Method: probe a known-full historical peak slot.
 2. **Rate-limit axis — ✅ VERIFIED**: KTMB rate-limits by **IP**, so per-request
    X-Real-IP rotation supports the multi-job fleet; no account/session-level lock

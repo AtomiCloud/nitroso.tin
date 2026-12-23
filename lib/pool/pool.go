@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"github.com/AtomiCloud/nitroso-tin/lib/redact"
 	"strings"
 
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
@@ -83,43 +84,43 @@ func (p *Pool) Sync(ctx context.Context) error {
 			continue
 		}
 		if er := p.main.HDel(ctx, p.key, email).Err(); er != nil {
-			l.Error().Err(er).Str("email", email).Msg("Failed to remove account from pool")
+			l.Error().Err(er).Str("emailId", redact.Identifier(email)).Msg("Failed to remove account from pool")
 			return er
 		}
-		l.Info().Str("email", email).Msg("Removed account from pool")
+		l.Info().Str("emailId", redact.Identifier(email)).Msg("Removed account from pool")
 	}
 
 	// net-add: configured but not in pool. Keep (already present) is skipped.
 	added := 0
 	for email, cred := range desired {
 		if _, ok := current[email]; ok {
-			l.Debug().Str("email", email).Msg("Account already in pool, leaving untouched")
+			l.Debug().Str("emailId", redact.Identifier(email)).Msg("Account already in pool, leaving untouched")
 			continue
 		}
 
-		l.Info().Str("email", email).Msg("Logging in new account")
+		l.Info().Str("emailId", redact.Identifier(email)).Msg("Logging in new account")
 		login, er := p.ktmb.Login(cred.Email, cred.Password)
 		if er != nil {
-			l.Error().Err(er).Str("email", email).Msg("Failed to login, skipping account")
+			l.Error().Err(er).Str("emailId", redact.Identifier(email)).Msg("Failed to login, skipping account")
 			continue
 		}
 		if !login.Status {
-			l.Error().Strs("errors", login.Messages).Str("email", email).Msg("Login rejected, skipping account")
+			l.Error().Int("messageCount", len(login.Messages)).Str("emailId", redact.Identifier(email)).Msg("Login rejected, skipping account")
 			continue
 		}
 
 		enc, ee := p.encryptor.Encrypt(login.Data.UserData)
 		if ee != nil {
-			l.Error().Err(ee).Str("email", email).Msg("Failed to encrypt userData, skipping account")
+			l.Error().Err(ee).Str("emailId", redact.Identifier(email)).Msg("Failed to encrypt userData, skipping account")
 			continue
 		}
 
 		if se := p.main.HSet(ctx, p.key, email, enc).Err(); se != nil {
-			l.Error().Err(se).Str("email", email).Msg("Failed to store userData in pool")
+			l.Error().Err(se).Str("emailId", redact.Identifier(email)).Msg("Failed to store userData in pool")
 			return se
 		}
 		added++
-		l.Info().Str("email", email).Msg("Added account to pool")
+		l.Info().Str("emailId", redact.Identifier(email)).Msg("Added account to pool")
 	}
 
 	l.Info().Int("added", added).Msg("Pool reconcile complete")
@@ -155,8 +156,8 @@ func (p *Pool) Get(ctx context.Context) (map[string]string, error) {
 	for email, enc := range raw {
 		ud, de := p.encryptor.Decrypt(enc)
 		if de != nil {
-			p.logger.Error().Ctx(ctx).Err(de).Str("email", email).Msg("Failed to decrypt userData")
-			errs = append(errs, email)
+			p.logger.Error().Ctx(ctx).Err(de).Str("emailId", redact.Identifier(email)).Msg("Failed to decrypt userData")
+			errs = append(errs, redact.Identifier(email))
 			continue
 		}
 		out[email] = ud

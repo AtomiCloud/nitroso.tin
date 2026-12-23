@@ -613,3 +613,28 @@ func TestProblemTypeOf(t *testing.T) {
 		}
 	}
 }
+
+// A non-PDF KTMB print body can echo passenger details; neither the retry
+// error nor the force-complete error may carry any of it.
+func TestNonPDFPrintBodyIsNeverEchoedInErrors(t *testing.T) {
+	const fakePassport = "X9999999Z"
+	body := "Passenger " + fakePassport + " <html>busy</html>"
+
+	stub := &zincStub{t: t}
+	c, closeSrv := conflictClient(t, stub)
+	defer closeSrv()
+	c.printTicket = printer(map[string]string{"KTMB-K1": body})
+
+	errs := []error{
+		c.forceComplete(context.Background(), testBookingId, "KTMB-K1", "T-1"),
+		c.resolveFound(context.Background(), zerolog.Nop(), recoverDto(), []foundTicket{{BookingNo: "KTMB-K1", TicketNo: "T-1"}}, nil),
+	}
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("case %d: expected an error", i)
+		}
+		if strings.Contains(err.Error(), fakePassport) || strings.Contains(err.Error(), "busy") {
+			t.Fatalf("case %d: error leaked KTMB body: %q", i, err.Error())
+		}
+	}
+}

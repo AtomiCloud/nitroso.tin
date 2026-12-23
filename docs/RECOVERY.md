@@ -87,8 +87,7 @@ Recovering=6, Duplicate=7, RequireManualIntervention=8`. Stored as smallint; str
 ## 4. Buyer parking behaviour (tin `lib/buyer`)
 
 The buyer no longer crash-loops on a conflict. On a KTMB `SetPassenger` rejection matching the
-configurable `buyer.conflictPatterns` (default `["duplicate passport"]`, raw messages logged
-verbatim to pin the real text):
+configurable `buyer.conflictPatterns` (default `["duplicate passport"]`; KTMB messages echo the passport, so only `messageCount` is logged — pin the real wording out-of-band, never from logs):
 
 - **ConflictError** (pre-purchase duplicate): park the booking, release the KTMB reservation.
 - **PurchasedError** (`Complete` succeeded but `PrintTicket` failed): the money is spent — park
