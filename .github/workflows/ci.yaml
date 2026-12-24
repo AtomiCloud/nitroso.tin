@@ -22,9 +22,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       # Setup
-      - uses: AtomiCloud/actions.setup-nix@v1.2.1
+      - uses: AtomiCloud/actions.setup-nix@v4
         with:
           namespacelabs: 'false'
+          fetch-depth: '1'
+          github-slug: 'false'
       - uses: AtomiCloud/actions.cache-go@v1.0.1
         with:
           namespacelabs: 'false'
@@ -89,7 +91,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       # Setup
-      - uses: AtomiCloud/actions.setup-nix@v1.1.0
+      - uses: AtomiCloud/actions.setup-nix@v4
         with:
           namespacelabs: 'false'
       - uses: AtomiCloud/actions.cache-npm@v1.0.1
