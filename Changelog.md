@@ -1,3 +1,10 @@
+## [1.64.2](https://github.com/AtomiCloud/nitroso.tin/compare/v1.64.1...v1.64.2) (2026-12-24)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **config:** read contact number and enricher email from secrets ([#76](https://github.com/AtomiCloud/nitroso.tin/issues/76)) ([72db6fa](https://github.com/AtomiCloud/nitroso.tin/commit/72db6facf2c2777d473f88c1a24371d8175be047))
+
 ## [1.64.1](https://github.com/AtomiCloud/nitroso.tin/compare/v1.64.0...v1.64.1) (2026-12-24)
 
 
