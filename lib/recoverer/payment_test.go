@@ -174,26 +174,109 @@ func TestNoPaymentKeepsTheDuplicatePassportRules(t *testing.T) {
 	}
 }
 
-// the attempt was settled and the booking sold again: an old item must not
-// touch the new purchase
-func TestItemOfASettledPaymentIsDropped(t *testing.T) {
-	for name, b := range map[string]*zinc.BookingRes{
-		"back on sale":                  paidBooking("Pending", 0),
-		"new purchase, not paying yet":  paidBooking("Buying", 0),
-		"new purchase, its own payment": paidBooking("Buying", time.Minute),
+// An admin's force-revert (or a rolled-back zinc) removes the payment start while
+// our item still waits. The item is the only record of that payment.
+func TestItemOfABookingBackOnSale(t *testing.T) {
+	k1 := scan{found: []foundTicket{{"K1", "T1"}}}
+	live, dead := map[string]string{"K1": pdfBody}, map[string]string{"K1": ktmbCancelledBody}
+	hour := time.Hour
+	for _, tc := range []struct {
+		name      string
+		booking   *zinc.BookingRes
+		numbers   bool
+		confirmed bool
+		startedAt time.Duration
+		scan      scan
+		prints    map[string]string
+		want      string
+		wantErr   error
+	}{
+		{"on sale, ticket numbers known: attach", paidBooking("Pending", 0), true, true, hour, scan{err: errors.New("must not scan")}, live, "complete", nil},
+		{"new purchase, ticket numbers known: attach", paidBooking("Buying", 0), true, true, hour, scan{err: errors.New("must not scan")}, live, "complete", nil},
+		{"on sale, ticket numbers known, print fails: keep trying", paidBooking("Pending", 0), true, true, hour, scan{}, nil, "", errAny},
+		{"on sale, ticket found: attach", paidBooking("Pending", 0), false, false, hour, k1, live, "complete", nil},
+		{"on sale, no ticket: nothing to do", paidBooking("Pending", 0), false, false, hour, scan{}, nil, "", nil},
+		{"on sale, cancelled ticket: nothing to do", paidBooking("Pending", 0), false, false, hour, k1, dead, "", nil},
+		{"on sale, no ticket yet: wait", paidBooking("Pending", 0), false, false, time.Minute, scan{}, nil, "", errPaymentTooRecent},
+		{"on sale, payment accepted, no ticket: a human", paidBooking("Pending", 0), false, true, hour, scan{}, nil, "manual", nil},
+		{"on sale, scan failed: retry", paidBooking("Pending", 0), false, false, hour, scan{err: errors.New("down")}, nil, "", errAny},
+		{"new purchase, not paying yet: wait", paidBooking("Buying", 0), false, false, hour, k1, live, "", errNewerPurchase},
+		{"new purchase with its own payment: wait", paidBooking("Buying", time.Minute), false, true, hour, k1, live, "", errNewerPurchase},
 	} {
-		t.Run(name, func(t *testing.T) {
-			stub := &zincStub{t: t, bookingBody: b}
-			c := paymentClient(t, stub, scan{err: errors.New("must not scan")}, nil)
-			dto := ReconstructDto(paidBooking("Recovering", time.Hour).Principal)
-
-			if err := c.ProcessItem(context.Background(), dto); err != nil {
-				t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &zincStub{t: t, bookingBody: tc.booking}
+			c := paymentClient(t, stub, tc.scan, tc.prints)
+			dto := ReconstructDto(paidBooking("Recovering", tc.startedAt).Principal)
+			dto.PaymentConfirmed = tc.confirmed
+			if tc.numbers {
+				dto.BookingNo, dto.TicketNo = "K1", "T1"
 			}
-			if len(moves(stub)) != 0 || len(stub.recovering) != 0 {
-				t.Fatalf("must not touch the booking: %v recovering=%v", moves(stub), stub.recovering)
+
+			err := c.ProcessItem(context.Background(), dto)
+
+			if (err != nil) != (tc.wantErr != nil) || (err != nil && tc.wantErr != errAny && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			wantMoves(t, stub, tc.want)
+			if len(stub.recovering) != 0 {
+				t.Fatal("must never pull a newer purchase out of Buying")
 			}
 		})
+	}
+}
+
+// refunded while the item waited: staff must hear about the ticket
+func TestItemOfARefundedBookingAsksForACheck(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		paid   time.Duration
+		answer int
+		asked  int
+		fails  bool
+	}{
+		{"Cancelled", time.Hour, 0, 1, false},
+		{"Refunded", time.Hour, 0, 1, false},
+		{"Duplicate", time.Hour, 0, 1, false},
+		{"Cancelled", 0, 0, 0, false},
+		{"Completed", time.Hour, 0, 0, false},
+		{"Cancelled", time.Hour, 403, 1, false},
+		{"Cancelled", time.Hour, 502, 1, true},
+	} {
+		stub := &zincStub{t: t, bookingBody: paidBooking(tc.status, 0), checkStatus: tc.answer}
+		c := paymentClient(t, stub, scan{}, nil)
+		err := c.ProcessItem(context.Background(), ReconstructDto(paidBooking("Recovering", tc.paid).Principal))
+		if (err != nil) != tc.fails || len(stub.checksAsked) != tc.asked {
+			t.Fatalf("%+v: err=%v asked=%v", tc, err, stub.checksAsked)
+		}
+		wantMoves(t, stub, "")
+	}
+}
+
+func TestRecheckRefunds(t *testing.T) {
+	for status, fails := range map[int]bool{0: false, 404: false, 500: true} {
+		stub := &zincStub{t: t, checkStatus: status}
+		c := paymentClient(t, stub, scan{}, nil)
+		if err := c.RecheckRefunds(context.Background()); (err != nil) != fails || stub.rechecks != 1 {
+			t.Fatalf("status %d: err=%v calls=%d", status, err, stub.rechecks)
+		}
+	}
+}
+
+// an admin refunded without a check while we were looking
+func TestTicketFoundWhileTheBookingIsRefundedIsReported(t *testing.T) {
+	stub := &zincStub{t: t, bookingBody: paidBooking("RequireManualIntervention", time.Hour), completeStatus: 400}
+	stub.onComplete = func() { stub.bookingBody = paidBooking("Cancelled", time.Hour) }
+	c := paymentClient(t, stub, scan{found: []foundTicket{{"K1", "T1"}}}, map[string]string{"K1": pdfBody})
+	res := c.CheckBooking(context.Background(), testBookingId, true, time.Now(), nil)
+	if res.Status != CheckFound || res.KtmbBookingNo != "K1" || res.KtmbTicketNo != "T1" || res.ClaimedBy != nil {
+		t.Fatalf("got %+v", res)
+	}
+
+	// not refunded: the ticket is still to be attached, so the cancel must wait
+	stub = &zincStub{t: t, bookingBody: paidBooking("RequireManualIntervention", time.Hour), completeStatus: 500}
+	c = paymentClient(t, stub, scan{found: []foundTicket{{"K1", "T1"}}}, map[string]string{"K1": pdfBody})
+	if res := c.CheckBooking(context.Background(), testBookingId, true, time.Now(), nil); res.Status != CheckError {
+		t.Fatalf("got %+v", res)
 	}
 }
 

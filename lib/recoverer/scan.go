@@ -39,12 +39,60 @@ func (c *Client) findTicket(ctx context.Context, userData string, target time.Ti
 // findTickets is findTicket returning EVERY definitive match at the target
 // (see findTicketsIn).
 func (c *Client) findTickets(ctx context.Context, userData string, target time.Time, direction, passport string) ([]foundTicket, error) {
-	return findTicketsIn(func(page int64) (ktmb.TicketListRes, error) {
+	return findTicketsSettled(func(page int64) (ktmb.TicketListRes, error) {
 		if err := ctx.Err(); err != nil {
 			return ktmb.TicketListRes{}, err
 		}
 		return c.listPage(userData, page)
 	}, target, direction, passport, c.loc)
+}
+
+// findTicketsSettled is findTicketsIn on a list that did not move meanwhile. A
+// train that departs, or a ticket that is given back, during the scan shifts
+// every later row: ours can slide onto a page already read, and "no ticket"
+// would be wrong. So the first page is read again; if it changed, the scan is
+// repeated once, and after that the result is inconclusive.
+func findTicketsSettled(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) ([]foundTicket, error) {
+	var before *listMark
+	watched := func(page int64) (ktmb.TicketListRes, error) {
+		res, err := fetch(page)
+		if err == nil && page == 1 && before == nil {
+			m := markOf(res)
+			before = &m
+		}
+		return res, err
+	}
+	for attempt := 0; ; attempt++ {
+		before = nil
+		matches, err := findTicketsIn(watched, target, direction, passport, loc)
+		if err != nil {
+			return matches, err
+		}
+		again, err := fetch(1)
+		if err != nil {
+			return matches, fmt.Errorf("could not confirm that the ticket list did not move (inconclusive, must retry): %w", err)
+		}
+		if before != nil && *before == markOf(again) {
+			return matches, nil
+		}
+		if attempt > 0 {
+			return matches, fmt.Errorf("the ticket list keeps moving during the scan (inconclusive, must retry)")
+		}
+	}
+}
+
+// listMark changes whenever a row enters or leaves the ticket list
+type listMark struct {
+	total, pages int64
+	first, last  string
+}
+
+func markOf(res ktmb.TicketListRes) listMark {
+	m := listMark{total: res.TotalCount, pages: res.TotalPage}
+	if n := len(res.Bookings); n > 0 {
+		m.first, m.last = res.Bookings[0].BookingNo, res.Bookings[n-1].BookingNo
+	}
+	return m
 }
 
 // findTicketsIn returns every definitive passport+datetime+direction match on
