@@ -40,6 +40,17 @@ type zincStub struct {
 	completed    []string
 	recycled     []string
 	parked       []string
+	// recovering records every POST Booking/recovering/{id}
+	recovering []string
+	// byStatus answers GET Booking?Status=... (nil → searchBody)
+	byStatus map[string][]zinc.BookingPrincipalRes
+	// completeStatus is what POST Booking/complete answers (0 → 200); onComplete runs first
+	completeStatus int
+	onComplete     func()
+	// checksAsked records every POST Booking/{id}/ktmb-check, answered with checkStatus (0 → 200)
+	checksAsked []string
+	checkStatus int
+	rechecks    int
 }
 
 func (s *zincStub) server() *httptest.Server {
@@ -50,15 +61,39 @@ func (s *zincStub) server() *httptest.Server {
 				w.WriteHeader(s.searchStatus)
 				return
 			}
-			if err := json.NewEncoder(w).Encode(s.searchBody); err != nil {
+			body := s.searchBody
+			if st := r.URL.Query().Get("Status"); st != "" && s.byStatus != nil {
+				body = s.byStatus[st]
+			}
+			if err := json.NewEncoder(w).Encode(body); err != nil {
 				s.t.Fatal(err)
 			}
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/duplicate/"):
 			s.duplicated = append(s.duplicated, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/duplicate/"))
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/recovering/"):
+			s.recovering = append(s.recovering, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/recovering/"))
+			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/complete/"):
+			if s.onComplete != nil {
+				s.onComplete()
+			}
+			if s.completeStatus != 0 {
+				w.WriteHeader(s.completeStatus)
+				return
+			}
 			s.completed = append(s.completed, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/complete/"))
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/ktmb-check"):
+			s.checksAsked = append(s.checksAsked, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/"), "/ktmb-check"))
+			if s.checkStatus != 0 {
+				w.WriteHeader(s.checkStatus)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1.0/Booking/ktmb-check/recheck-refunds":
+			s.rechecks++
+			if s.checkStatus != 0 {
+				w.WriteHeader(s.checkStatus)
+			}
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/manual-intervention/"):
 			s.parked = append(s.parked, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/manual-intervention/"))
 			w.WriteHeader(http.StatusOK)

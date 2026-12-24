@@ -253,12 +253,29 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 
 	// don't log the passenger object (full name + passport number are PII)
 	c.logger.Info().Str("date", date).Str("time", t).Str("dir", direction).Msg("Buying for reserved booking")
-	purchase, err := c.buyer.Buy(userData, bookingData, p, direction, date, t)
+	var payment paymentStart
+	purchase, err := c.buyer.Buy(userData, bookingData, p, direction, date, t, func() (e error) {
+		payment, e = c.startPayment(ctx, data.Id)
+		return e
+	})
 	if err != nil {
+		var notPaidErr *NotPaidError
+		var unknownErr *PaymentUnknownError
 		var conflictErr *ConflictError
 		var purchasedErr *PurchasedError
 		var revertErr *RevertError
 		switch {
+		case errors.As(err, &notPaidErr):
+			// nothing was paid: free the seat. The booking goes back on sale through
+			// the reverter, or the recoverer if zinc did store the payment start
+			c.releaseLatest(ctx, ktmbTokens{notPaidErr.UserData, notPaidErr.BookingData}, ktmbTokens{userData, bookingData})
+			return err
+		case errors.As(err, &unknownErr):
+			// KTMB may hold a paid ticket: keep the reservation, take the booking
+			// off sale and let the recoverer look for the ticket
+			c.logger.Warn().Ctx(ctx).Err(err).Str("date", date).Str("time", t).Str("dir", direction).Msg("KTMB payment has no clear answer, parking booking for recovery")
+			payment.Confirmed = unknownErr.Confirmed
+			return c.park(ctx, data.Id, direction, date, t, p, "", "", userData, bookingData, false, payment)
 		case errors.As(err, &revertErr):
 			// transient failure that captured NO ticket (KTMB wallet cannot pay) —
 			// release the KTMB reservation, raise the wallet-low hold and put the
@@ -269,12 +286,13 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 			// this passenger already holds a ticket for this slot — park the
 			// booking for the recoverer and free the KTMB reservation
 			c.logger.Warn().Ctx(ctx).Err(err).Str("date", date).Str("time", t).Str("dir", direction).Msg("Duplicate-passenger conflict, parking booking for recovery")
-			return c.park(ctx, data.Id, direction, date, t, p, "", "", userData, bookingData, true)
+			return c.park(ctx, data.Id, direction, date, t, p, "", "", userData, bookingData, true, paymentStart{})
 		case errors.As(err, &purchasedErr):
 			// the KTMB purchase went through — never release; park with the ticket
 			// identifiers so the recoverer can force-complete deterministically
 			c.logger.Warn().Ctx(ctx).Err(err).Str("bookingNo", purchasedErr.BookingNo).Str("ticketNo", purchasedErr.TicketNo).Msg("Purchase captured but ticket retrieval failed, parking booking for recovery")
-			return c.park(ctx, data.Id, direction, date, t, p, purchasedErr.BookingNo, purchasedErr.TicketNo, userData, bookingData, false)
+			payment.Confirmed = true
+			return c.park(ctx, data.Id, direction, date, t, p, purchasedErr.BookingNo, purchasedErr.TicketNo, userData, bookingData, false, payment)
 		default:
 			c.logger.Error().Ctx(ctx).Err(err).Str("date", date).Str("time", t).Str("dir", direction).Msg("failed to buy")
 			return err
@@ -286,10 +304,83 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 		// the ticket is bought and paid for; losing this item would strand it —
 		// park with the ticket identifiers instead of failing the queue handler
 		c.logger.Error().Ctx(ctx).Err(err).Str("bookingNo", purchase.BookingNo).Str("ticketNo", purchase.TicketNo).Msg("Failed to report completed ticket to zinc, parking booking for recovery")
-		return c.park(ctx, data.Id, direction, date, t, p, purchase.BookingNo, purchase.TicketNo, userData, bookingData, false)
+		payment.Confirmed = true
+		return c.park(ctx, data.Id, direction, date, t, p, purchase.BookingNo, purchase.TicketNo, userData, bookingData, false, payment)
 	}
 
 	return nil
+}
+
+// paymentStart is what is known about an attempt's KTMB payment; the zero value
+// means no payment was started
+type paymentStart struct {
+	At time.Time
+	// Stamped: zinc stored At, so the reverter leaves the booking alone
+	Stamped bool
+	// Confirmed: KTMB accepted the payment
+	Confirmed bool
+}
+
+const startPaymentAttempts = 3
+
+// startPaymentTimeout bounds each attempt to tell zinc that a payment starts
+var startPaymentTimeout = 10 * time.Second
+
+// startPayment tells zinc that KTMB is about to be paid for this booking, so
+// that a lost answer or a killed pod can never put it back on sale by itself. An
+// error means: do not pay.
+func (c *Client) startPayment(ctx context.Context, id openapi_types.UUID) (paymentStart, error) {
+	var lastErr error
+	missing := 0
+	for attempt := 0; attempt < startPaymentAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(baseDelay)
+		}
+		status, at, err := c.startPaymentOnce(ctx, id)
+		switch {
+		case err == nil && status == http.StatusOK:
+			return paymentStart{At: at, Stamped: true}, nil
+		case err == nil && (status == http.StatusNotFound || status == http.StatusMethodNotAllowed):
+			// a zinc from before this route (the booking itself was just marked
+			// Buying, so it exists). A gateway can answer 404 too while zinc
+			// restarts, so only believe it when every attempt says so
+			if missing++; missing == startPaymentAttempts {
+				c.logger.Warn().Ctx(ctx).Str("bookingId", id.String()).Msg("zinc cannot store the payment start yet, paying without it")
+				return paymentStart{At: time.Now()}, nil
+			}
+			err = fmt.Errorf("zinc has no route for the payment start: status %d", status)
+		case err == nil && status < http.StatusInternalServerError:
+			// zinc says no (e.g. the booking is not Buying any more): final
+			return paymentStart{}, fmt.Errorf("zinc refused the payment start: status %d", status)
+		case err == nil:
+			err = fmt.Errorf("zinc failed to store the payment start: status %d", status)
+		}
+		lastErr = err
+		c.logger.Error().Ctx(ctx).Err(err).Int("attempt", attempt).Str("bookingId", id.String()).Msg("Failed to tell zinc the payment starts")
+	}
+	return paymentStart{}, lastErr
+}
+
+func (c *Client) startPaymentOnce(ctx context.Context, id openapi_types.UUID) (int, time.Time, error) {
+	actx, cancel := context.WithTimeout(ctx, startPaymentTimeout)
+	defer cancel()
+	resp, err := c.zinc.PostApiVVersionBookingPayingId(actx, "1.0", id)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, time.Time{}, nil
+	}
+	var b zinc.BookingPrincipalRes
+	if err = json.NewDecoder(resp.Body).Decode(&b); err != nil {
+		return 0, time.Time{}, err
+	}
+	if b.PaymentStartedAt == nil {
+		return 0, time.Time{}, errors.New("zinc answered without the payment start")
+	}
+	return http.StatusOK, *b.PaymentStartedAt, nil
 }
 
 // completeWithZinc reports a captured ticket to zinc, retrying with backoff:
@@ -348,9 +439,9 @@ func (c *Client) completeOnce(ctx context.Context, id openapi_types.UUID, bookin
 //
 // A failure in any step is logged, never returned: Pay failed, so no ticket or
 // money is at risk, and returning an error would crash-loop the buyer while
-// the wallet stays empty. A booking whose revert failed stays Buying and the
-// helium reverter cron (every 5 min: zinc non-force revert of bookings stuck
-// in Buying > 5 min) recycles it.
+// the wallet stays empty. A booking whose revert failed stays Buying with its
+// payment start: the reverter leaves it alone and the recoverer puts it back
+// once KTMB clearly has no ticket.
 //
 // latest are the KTMB tokens of the refused Pay (KTMB re-issues them at every
 // step); the reservation is cancelled with those first and with the original
@@ -365,12 +456,11 @@ func (c *Client) revert(ctx context.Context, id openapi_types.UUID, latest, orig
 	// exactly ONE force-revert, never retried: force skips zinc's age guard,
 	// so a re-sent (or late-arriving) copy could land after this booking was
 	// recycled and picked up again, and pull that NEWER purchase back to
-	// Pending mid-payment. The helium reverter is the safe retry: its
-	// non-force revert only touches bookings in Buying for > 5 minutes, which
-	// a fresh attempt never is. The attempt is bounded so a hung zinc cannot
+	// Pending mid-payment. The recoverer is the safe retry: it only touches
+	// bookings whose payment started a while ago, which a fresh attempt never is. The attempt is bounded so a hung zinc cannot
 	// stall the queue.
 	if err := c.forceRevertOnce(ctx, id); err != nil {
-		c.logger.Error().Ctx(ctx).Err(err).Str("bookingId", id.String()).Msg("Failed to revert booking to Pending (helium reverter cron recycles it after 5 min)")
+		c.logger.Error().Ctx(ctx).Err(err).Str("bookingId", id.String()).Msg("Failed to revert booking to Pending (the recoverer settles it)")
 		return nil
 	}
 	c.logger.Info().Ctx(ctx).Str("bookingId", id.String()).Msg("Booking reverted to Pending, held until the KTMB wallet can pay")
@@ -462,7 +552,7 @@ func (c *Client) markWalletLow(ctx context.Context) {
 // Recovering (the recoverer drives the transition itself if this fails), then
 // optionally releases the KTMB reservation (never when the purchase succeeded).
 func (c *Client) park(ctx context.Context, id openapi_types.UUID, direction, date, t string, p Passenger,
-	bookingNo, ticketNo, userData, bookingData string, release bool) error {
+	bookingNo, ticketNo, userData, bookingData string, release bool, payment paymentStart) error {
 
 	dto := lib.RecoverDto{
 		BookingId:      id.String(),
@@ -476,6 +566,12 @@ func (c *Client) park(ctx context.Context, id openapi_types.UUID, direction, dat
 		BookingNo:      bookingNo,
 		TicketNo:       ticketNo,
 		Attempts:       0,
+
+		PaymentStamped:   payment.Stamped,
+		PaymentConfirmed: payment.Confirmed,
+	}
+	if !payment.At.IsZero() {
+		dto.PaymentStartedAt = &payment.At
 	}
 	enc, err := c.recoverEncr.EncryptAny(dto)
 	if err != nil {

@@ -23,7 +23,7 @@ auth:
     descopeAccessKey: ''
 
 enricher:
-  email: kirinnee97@gmail.com
+  email: '' # set via ATOMI_ENRICHER__EMAIL (Secret); never commit an account
 
 buyer:
   scheme: http

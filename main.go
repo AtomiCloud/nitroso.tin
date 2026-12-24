@@ -90,6 +90,8 @@ func main() {
 
 	app := &cli.App{
 		Name: "nitroso-tin",
+		// fail closed before any command starts: required secrets must be present
+		Before: cmds.RequireSecrets(cfg),
 		Commands: []*cli.Command{
 			{
 				// one-off: ask zinc to send ONE [TEST] "KTMB wallet is empty" email; never touches redis
