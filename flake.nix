@@ -11,7 +11,7 @@
     nixpkgs-2411.url = "nixpkgs/nixos-24.11";
     nixpkgs-240223.url = "nixpkgs/0e74ca98a74bc7270d28838369593635a5db3260";
     nixpkgs-240925.url = "nixpkgs/568bfef547c14ca438c56a0bece08b8bb2b71a9c";
-    atomipkgs.url = "github:AtomiCloud/nix-registry/v1";
+    atomipkgs.url = "github:AtomiCloud/nix-registry/v6";
   };
   outputs =
     { self
