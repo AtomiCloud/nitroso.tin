@@ -479,7 +479,7 @@ func problemTypeOf(body []byte) string {
 // scanOurAccount logs in to OUR KTMB account and scans its upcoming-ticket
 // list for the passport at the target departure+direction — the one scan both
 // the recovery path and the admin KTMB check use. (nil, nil) only on a
-// definitive absence; any error is inconclusive (see findTicketIn).
+// definitive absence; any error is inconclusive (see findTicketsIn).
 func (c *Client) scanOurAccount(ctx context.Context, target time.Time, direction, passport string) (*foundTicket, error) {
 	userData, err := c.session.Login(ctx, c.enricher.Email, c.enricher.Password)
 	if err != nil {

@@ -60,6 +60,16 @@ func paginate(bookings []ktmb.TicketListBookingRes, pageSize int) (pageFetcher, 
 	}, &calls
 }
 
+// findTicketIn is what findTicket does with a page fetcher: the first match, else
+// the error that says why there is no answer
+func findTicketIn(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) (*foundTicket, error) {
+	matches, err := findTicketsSettled(fetch, target, direction, passport, loc)
+	if len(matches) > 0 {
+		return &matches[0], nil
+	}
+	return nil, err
+}
+
 func TestClassifyDirection(t *testing.T) {
 	cases := []struct {
 		from          string
