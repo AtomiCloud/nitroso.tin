@@ -2,8 +2,11 @@ package config
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 )
+
+var e164 = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 
 // ValidateEnricherLogin requires the KTMB login email the enricher-account
 // commands sign in with. There is deliberately no committed default: an
@@ -22,6 +25,9 @@ func (c RootConfig) ValidateEnricherLogin() error {
 func (c RootConfig) ValidateBuyerContact() error {
 	if strings.TrimSpace(c.Buyer.ContactNumber) == "" {
 		return errors.New("buyer.contactNumber is required (set ATOMI_BUYER__CONTACTNUMBER); no default number is committed")
+	}
+	if !e164.MatchString(c.Buyer.ContactNumber) {
+		return errors.New("buyer.contactNumber must look like +<country code><number>, no spaces (value not shown)")
 	}
 	return nil
 }

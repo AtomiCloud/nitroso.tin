@@ -91,18 +91,7 @@ func main() {
 	app := &cli.App{
 		Name: "nitroso-tin",
 		// fail closed before any command starts: required secrets must be present
-		Before: func(c *cli.Context) error {
-			command := c.Args().First()
-			if command == "buyer" {
-				if err := cfg.ValidateBuyerContact(); err != nil {
-					return err
-				}
-			}
-			if cmds.EnricherLoginCommands[command] {
-				return cfg.ValidateEnricherLogin()
-			}
-			return nil
-		},
+		Before: cmds.RequireSecrets(cfg),
 		Commands: []*cli.Command{
 			{
 				// one-off: ask zinc to send ONE [TEST] "KTMB wallet is empty" email; never touches redis
