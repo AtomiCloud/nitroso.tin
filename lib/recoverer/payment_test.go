@@ -202,6 +202,8 @@ func TestItemOfABookingBackOnSale(t *testing.T) {
 		{"on sale, scan failed: retry", paidBooking("Pending", 0), false, false, hour, scan{err: errors.New("down")}, nil, "", errAny},
 		{"new purchase, not paying yet: wait", paidBooking("Buying", 0), false, false, hour, k1, live, "", errNewerPurchase},
 		{"new purchase with its own payment: wait", paidBooking("Buying", time.Minute), false, true, hour, k1, live, "", errNewerPurchase},
+		{"on sale, its ticket was given back: nothing to do", paidBooking("Pending", 0), true, true, hour, scan{}, dead, "", nil},
+		{"new purchase, the old ticket was given back: nothing to do", paidBooking("Buying", 0), true, true, hour, scan{}, dead, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &zincStub{t: t, bookingBody: tc.booking}
@@ -222,6 +224,47 @@ func TestItemOfABookingBackOnSale(t *testing.T) {
 				t.Fatal("must never pull a newer purchase out of Buying")
 			}
 		})
+	}
+}
+
+// the newer purchase is dead as well: waiting for it would never end, and the
+// item on the queue keeps every other safety net away
+func TestOldItemTakesOverADeadNewerPurchase(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+		scan      scan
+		want      string
+	}{
+		{"ticket there: attach", false, scan{found: []foundTicket{{"K1", "T1"}}}, "complete"},
+		{"no ticket: back on sale", false, scan{}, "pending"},
+		{"an accepted payment without a ticket: a human", true, scan{}, "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &zincStub{t: t, bookingBody: paidBooking("Buying", 11*time.Minute)}
+			c := paymentClient(t, stub, tc.scan, map[string]string{"K1": pdfBody})
+			dto := ReconstructDto(paidBooking("Recovering", 3*time.Hour).Principal)
+			dto.PaymentConfirmed = tc.confirmed
+			c.push(context.Background(), dto)
+			if _, err := c.Drain(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			wantMoves(t, stub, tc.want)
+			if len(stub.recovering) != 1 || len(queueItems(t, c)) != 0 {
+				t.Fatalf("want it settled in one cycle: recovering=%v", stub.recovering)
+			}
+		})
+	}
+}
+
+// zinc refunds after any fresh "no ticket", so the plain admin check of a booking
+// in manual intervention needs the same careful scan
+func TestPlainCheckInManualInterventionUsesTheCarefulScan(t *testing.T) {
+	stub := &zincStub{t: t, bookingBody: paidBooking("RequireManualIntervention", time.Hour)}
+	c := paymentClient(t, stub, scan{err: errors.New("the list keeps moving")}, nil)
+	wrongNo, calls := scanReturning(nil, nil)
+	if res := c.CheckBooking(context.Background(), testBookingId, false, time.Now(), wrongNo); res.Status != CheckError || *calls != 0 {
+		t.Fatalf("got %+v after %d plain scans", res, *calls)
 	}
 }
 
