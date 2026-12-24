@@ -75,7 +75,17 @@ func TestLogoutCached(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		log := zerolog.New(&out)
-		var ended []string
+		var ended, forgotten []string
+		// every place only knows its own value, like a key in Redis
+		forget := func(own string) func(string) error {
+			return func(encrypted string) error {
+				if own != encrypted {
+					t.Errorf("%s: the wrong place was cleaned", name)
+				}
+				forgotten = append(forgotten, encrypted)
+				return nil
+			}
+		}
 		l := logoutCached{account: "me@staging.com", dryRun: tc.dryRun, log: &log,
 			decrypt: func(s string) (string, error) {
 				if s == "broken" {
@@ -106,14 +116,21 @@ func TestLogoutCached(t *testing.T) {
 		}
 		for _, token := range tc.tokens {
 			if token == "" {
-				l.sources = append(l.sources, tokenSource{"x", is("", redis.Nil)})
+				l.sources = append(l.sources, tokenSource{"x", is("", redis.Nil), forget("")})
 			} else {
-				l.sources = append(l.sources, tokenSource{"x", is(token, nil)})
+				l.sources = append(l.sources, tokenSource{"x", is(token, nil), forget(token)})
 			}
 		}
 		err := l.run()
 		if !slices.Equal(ended, tc.out) || (err != nil) != tc.fails || !strings.Contains(out.String(), tc.log) {
 			t.Errorf("%s: logged out %d tokens, err %v, log %s", name, len(ended), err, out.String())
+		}
+		// a token leaves Redis only after a confirmed logout, and then from every place it was in
+		for _, token := range tc.tokens {
+			confirmed := !tc.refuse && slices.Contains(ended, token)
+			if slices.Contains(forgotten, token) != confirmed {
+				t.Errorf("%s: forgotten %d tokens, logged out %d", name, len(forgotten), len(ended))
+			}
 		}
 		for _, secret := range []string{mine, prod, "opaque-", "staging.com", "prod.com"} {
 			if strings.Contains(out.String(), secret) {

@@ -21,20 +21,29 @@ import (
 
 // logoutCached ends the KTMB sessions that this environment's tin left in its own Redis:
 // KTMB refuses a second login while one is open. It only touches a session that is PROVEN to
-// belong to this environment's account. It only reads Redis, so the dead tokens have to be
-// deleted there before tin runs again. The tokens are never logged.
+// belong to this environment's account. A token is deleted from Redis only after KTMB confirmed
+// its logout, and only if Redis still has the same value. The tokens are never logged.
 func (state *State) logoutCached(ctx context.Context, k *ktmb.Ktmb, dryRun bool, approved string) error {
 	cfg := state.Config
 	mainRedis := otelredis.New(cfg.Cache["main"])
 	defer func() { _ = mainRedis.Close() }()
 	encr := encryptor.NewSymEncryptor[ktmb.LoginRes](cfg.Encryptor.Key, state.Logger)
+	forgetKey := func(key string) func(string) error {
+		return func(encrypted string) error {
+			const script = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0`
+			return mainRedis.Eval(context.WithoutCancel(ctx), script, []string{key}, encrypted).Err()
+		}
+	}
 	l := logoutCached{
 		account: cfg.Enricher.Email,
 		sources: []tokenSource{
-			{"login session", func() (string, error) { return mainRedis.Get(ctx, cfg.Ktmb.LoginKey).Result() }},
-			{"user data", func() (string, error) { return mainRedis.Get(ctx, cfg.Enricher.UserDataKey).Result() }},
+			{"login session", func() (string, error) { return mainRedis.Get(ctx, cfg.Ktmb.LoginKey).Result() }, forgetKey(cfg.Ktmb.LoginKey)},
+			{"user data", func() (string, error) { return mainRedis.Get(ctx, cfg.Enricher.UserDataKey).Result() }, forgetKey(cfg.Enricher.UserDataKey)},
 			// only the entry of this account, the other accounts of the pool stay as they are
-			{"pool entry", func() (string, error) { return mainRedis.HGet(ctx, cfg.Pool.Key, cfg.Enricher.Email).Result() }},
+			{"pool entry", func() (string, error) { return mainRedis.HGet(ctx, cfg.Pool.Key, cfg.Enricher.Email).Result() }, func(encrypted string) error {
+				const script = `if redis.call("HGET", KEYS[1], ARGV[1]) == ARGV[2] then return redis.call("HDEL", KEYS[1], ARGV[1]) end return 0`
+				return mainRedis.Eval(context.WithoutCancel(ctx), script, []string{cfg.Pool.Key}, cfg.Enricher.Email, encrypted).Err()
+			}},
 		},
 		decrypt: encr.Decrypt,
 		// the list of upcoming tickets: a call that only reads
@@ -88,6 +97,8 @@ func printFingerprints(keys []string, read func(key string) (string, error), dec
 type tokenSource struct {
 	name string
 	read func() (string, error)
+	// forget deletes the value that was read, unless something newer stands there
+	forget func(encrypted string) error
 }
 
 type logoutCached struct {
@@ -106,6 +117,7 @@ type logoutCached struct {
 
 func (l logoutCached) run() error {
 	var tokens []string
+	var forget [][]func() error // per token, every place it was found in
 	var failed error
 	for _, source := range l.sources {
 		encrypted, err := source.read()
@@ -124,8 +136,10 @@ func (l logoutCached) run() error {
 		}
 		n := slices.Index(tokens, token)
 		if n < 0 {
-			tokens, n = append(tokens, token), len(tokens)
+			tokens, forget, n = append(tokens, token), append(forget, nil), len(tokens)
 		}
+		drop := source.forget // go 1.21: the loop variable is one and the same in every round
+		forget[n] = append(forget[n], func() error { return drop(encrypted) })
 		l.log.Info().Str("source", source.name).Int("token", n+1).Msg("found a session")
 	}
 
@@ -145,6 +159,11 @@ func (l logoutCached) run() error {
 			continue
 		}
 		ended++
+		for _, f := range forget[i] {
+			if err := f(); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("token #%d is logged out but still in Redis, delete it: %w", i+1, err))
+			}
+		}
 	}
 	l.log.Info().Int("sessions", len(tokens)).Bool("dryRun", l.dryRun).Msgf("logged out %d session(s)", ended)
 	return failed
