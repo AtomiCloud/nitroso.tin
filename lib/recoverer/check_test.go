@@ -55,7 +55,7 @@ func TestCheckFoundUnclaimed(t *testing.T) {
 	defer closeSrv()
 	scan, calls := scanReturning(&foundTicket{BookingNo: "KTMB-K1", TicketNo: "T-1"}, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckFound || res.KtmbBookingNo != "KTMB-K1" || res.KtmbTicketNo != "T-1" || res.ClaimedBy != nil || res.Error != "" {
 		t.Fatalf("unexpected result %+v", res)
@@ -74,9 +74,11 @@ func TestCheckFoundClaimedByAnotherBooking(t *testing.T) {
 		searchBody: []zinc.BookingPrincipalRes{{Id: other, BookingNo: &no, Status: &completed}}}
 	c, closeSrv := conflictClient(t, stub)
 	defer closeSrv()
-	scan, _ := scanReturning(&foundTicket{BookingNo: "KTMB-K1", TicketNo: "T-1"}, nil)
+	c.scanAll = func(context.Context, time.Time, string, string) ([]foundTicket, error) {
+		return []foundTicket{{BookingNo: "KTMB-K1", TicketNo: "T-1"}}, nil
+	}
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), nil)
 
 	if res.Status != CheckFound || res.ClaimedBy == nil || *res.ClaimedBy != other {
 		t.Fatalf("expected Found claimed by %s, got %+v", other, res)
@@ -95,7 +97,7 @@ func TestCheckFoundClaimedBySelf(t *testing.T) {
 	defer closeSrv()
 	scan, _ := scanReturning(&foundTicket{BookingNo: "KTMB-K1", TicketNo: "T-1"}, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckFound || res.ClaimedBy == nil || *res.ClaimedBy != self {
 		t.Fatalf("expected Found claimed by self %s, got %+v", self, res)
@@ -112,7 +114,7 @@ func TestCheckFoundReleasedHolderIsNotClaimant(t *testing.T) {
 	defer closeSrv()
 	scan, _ := scanReturning(&foundTicket{BookingNo: "KTMB-K1", TicketNo: "T-1"}, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckFound || res.ClaimedBy != nil {
 		t.Fatalf("expected Found with no claimant, got %+v", res)
@@ -126,7 +128,7 @@ func TestCheckFoundClaimLookupFailureStillReportsTicket(t *testing.T) {
 	defer closeSrv()
 	scan, _ := scanReturning(&foundTicket{BookingNo: "KTMB-K1", TicketNo: "T-1"}, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckFound || res.KtmbBookingNo != "KTMB-K1" || res.Error == "" {
 		t.Fatalf("expected Found with a claim-lookup error, got %+v", res)
@@ -135,12 +137,12 @@ func TestCheckFoundClaimLookupFailureStillReportsTicket(t *testing.T) {
 }
 
 func TestCheckNotFound(t *testing.T) {
-	stub := &zincStub{t: t, bookingBody: checkBooking("Duplicate", nil)}
+	stub := &zincStub{t: t, bookingBody: checkBooking("Recovering", nil)}
 	c, closeSrv := conflictClient(t, stub)
 	defer closeSrv()
 	scan, _ := scanReturning(nil, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckNotFound {
 		t.Fatalf("expected NotFound, got %+v", res)
@@ -155,7 +157,7 @@ func TestCheckInconclusiveScanIsError(t *testing.T) {
 	defer closeSrv()
 	scan, _ := scanReturning(nil, errors.New("empty ticket list"))
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckError || res.Error == "" {
 		t.Fatalf("expected Error, got %+v", res)
@@ -164,7 +166,7 @@ func TestCheckInconclusiveScanIsError(t *testing.T) {
 }
 
 func TestCheckDepartedSkipsTheScan(t *testing.T) {
-	stub := &zincStub{t: t, bookingBody: checkBooking("Duplicate", nil)}
+	stub := &zincStub{t: t, bookingBody: checkBooking("Recovering", nil)}
 	c, closeSrv := conflictClient(t, stub)
 	defer closeSrv()
 	scan, calls := scanReturning(nil, nil)
@@ -173,7 +175,7 @@ func TestCheckDepartedSkipsTheScan(t *testing.T) {
 		time.Date(2026, 7, 3, 13, 45, 0, 0, sgLoc(t)), // at departure
 		time.Date(2026, 7, 4, 9, 0, 0, 0, sgLoc(t)),   // after
 	} {
-		if res := c.CheckBooking(context.Background(), testBookingId, now, scan); res.Status != CheckDeparted {
+		if res := c.CheckBooking(context.Background(), testBookingId, false, now, scan); res.Status != CheckDeparted {
 			t.Fatalf("expected Departed at %s, got %+v", now, res)
 		}
 	}
@@ -189,7 +191,7 @@ func TestCheckMissingBookingIsError(t *testing.T) {
 	defer closeSrv()
 	scan, calls := scanReturning(nil, nil)
 
-	res := c.CheckBooking(context.Background(), testBookingId, beforeDeparture(t), scan)
+	res := c.CheckBooking(context.Background(), testBookingId, false, beforeDeparture(t), scan)
 
 	if res.Status != CheckError || *calls != 0 {
 		t.Fatalf("expected Error without a scan, got %+v (scans=%d)", res, *calls)

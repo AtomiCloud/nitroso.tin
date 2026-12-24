@@ -28,7 +28,17 @@ type pageFetcher func(page int64) (ktmb.TicketListRes, error)
 // request has its own timeout), so the scan stops between pages once ctx is
 // done — an aborted scan is inconclusive like any other error.
 func (c *Client) findTicket(ctx context.Context, userData string, target time.Time, direction, passport string) (*foundTicket, error) {
-	return findTicketIn(func(page int64) (ktmb.TicketListRes, error) {
+	matches, err := c.findTickets(ctx, userData, target, direction, passport)
+	if len(matches) > 0 {
+		return &matches[0], nil
+	}
+	return nil, err
+}
+
+// findTickets is findTicket returning EVERY definitive match at the target
+// (see findTicketsIn).
+func (c *Client) findTickets(ctx context.Context, userData string, target time.Time, direction, passport string) ([]foundTicket, error) {
+	return findTicketsSettled(func(page int64) (ktmb.TicketListRes, error) {
 		if err := ctx.Err(); err != nil {
 			return ktmb.TicketListRes{}, err
 		}
@@ -36,15 +46,52 @@ func (c *Client) findTicket(ctx context.Context, userData string, target time.Ti
 	}, target, direction, passport, c.loc)
 }
 
-// findTickets is findTicket returning EVERY definitive match at the target
-// (see findTicketsIn).
-func (c *Client) findTickets(ctx context.Context, userData string, target time.Time, direction, passport string) ([]foundTicket, error) {
-	return findTicketsIn(func(page int64) (ktmb.TicketListRes, error) {
-		if err := ctx.Err(); err != nil {
-			return ktmb.TicketListRes{}, err
+// findTicketsSettled is findTicketsIn on a list that did not move meanwhile. A
+// train that departs, or a ticket that is given back, during the scan shifts
+// every later row: ours can slide onto a page already read, and "no ticket"
+// would be wrong. So the first page is read again; if it changed, the scan is
+// repeated once, and after that the result is inconclusive.
+func findTicketsSettled(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) ([]foundTicket, error) {
+	var before *listMark
+	watched := func(page int64) (ktmb.TicketListRes, error) {
+		res, err := fetch(page)
+		if err == nil && page == 1 && before == nil {
+			m := markOf(res)
+			before = &m
 		}
-		return c.listPage(userData, page)
-	}, target, direction, passport, c.loc)
+		return res, err
+	}
+	for attempt := 0; ; attempt++ {
+		before = nil
+		matches, err := findTicketsIn(watched, target, direction, passport, loc)
+		if err != nil {
+			return matches, err
+		}
+		again, err := fetch(1)
+		if err != nil {
+			return matches, fmt.Errorf("could not confirm that the ticket list did not move (inconclusive, must retry): %w", err)
+		}
+		if before != nil && *before == markOf(again) {
+			return matches, nil
+		}
+		if attempt > 0 {
+			return matches, fmt.Errorf("the ticket list keeps moving during the scan (inconclusive, must retry)")
+		}
+	}
+}
+
+// listMark changes whenever a row enters or leaves the ticket list
+type listMark struct {
+	total, pages int64
+	first, last  string
+}
+
+func markOf(res ktmb.TicketListRes) listMark {
+	m := listMark{total: res.TotalCount, pages: res.TotalPage}
+	if n := len(res.Bookings); n > 0 {
+		m.first, m.last = res.Bookings[0].BookingNo, res.Bookings[n-1].BookingNo
+	}
+	return m
 }
 
 // findTicketsIn returns every definitive passport+datetime+direction match on
@@ -53,6 +100,12 @@ func (c *Client) findTickets(ctx context.Context, userData string, target time.T
 // error means the scan was inconclusive somewhere, so the matches returned
 // alongside it may be incomplete: callers may act on a match that is safe on
 // its own (capture), but must not conclude "these are ALL the tickets".
+//
+// The list is ascending by departure, so it binary-searches for a page that spans
+// the target and then reads every neighbouring page that still contains it.
+// Inconclusive conditions are errors, never "not found": an empty list (our
+// production account always holds tickets), an empty page inside the known range,
+// and an unparseable departure on a page that could hold the target.
 func findTicketsIn(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) ([]foundTicket, error) {
 	first, err := fetch(1)
 	if err != nil {
@@ -138,129 +191,6 @@ func findTicketsIn(fetch pageFetcher, target time.Time, direction, passport stri
 		}
 	}
 	return matches, inconclusive
-}
-
-// findTicketIn is the testable core: the list is ascending by departure
-// datetime, so binary-search for a page whose datetime range spans the target,
-// then scan every contiguous page that still contains the target datetime
-// (same-datetime entries can straddle page boundaries).
-//
-// Inconclusive conditions all surface as errors, never as "not found": an
-// empty/blank list (our production account always holds tickets, so a blank
-// page is a scrape failure until proven otherwise — spec §3.3), an empty page
-// inside the known range (list mutated under us), and an unparseable departure
-// datetime on any page that could hold the target (the malformed row could BE
-// the target's row). A definitive passport+datetime+direction match found on a
-// page always wins over a malformed sibling row: acting on a found ticket is a
-// force-complete, which is money-safe, whereas failing to report it would only
-// delay recovery.
-func findTicketIn(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) (*foundTicket, error) {
-	first, err := fetch(1)
-	if err != nil {
-		return nil, err
-	}
-	total := first.TotalPage
-	if total <= 0 || len(first.Bookings) == 0 {
-		return nil, fmt.Errorf("empty ticket list (inconclusive, must retry — never treat as absent)")
-	}
-
-	getPage := func(page int64) (ktmb.TicketListRes, error) {
-		if page == 1 {
-			return first, nil
-		}
-		return fetch(page)
-	}
-
-	// binary search for a page whose [firstDepart, lastDepart] spans target
-	lo, hi := int64(1), total
-	hit := int64(0)
-	for lo <= hi {
-		mid := (lo + hi) / 2
-		page, err := getPage(mid)
-		if err != nil {
-			return nil, err
-		}
-		if len(page.Bookings) == 0 {
-			// a page inside the known range came back empty: the list mutated
-			// under us — inconclusive, retry
-			return nil, fmt.Errorf("empty page %d within range during scan", mid)
-		}
-		firstDt, err := departOf(page.Bookings[0], loc)
-		if err != nil {
-			return nil, err
-		}
-		lastDt, err := departOf(page.Bookings[len(page.Bookings)-1], loc)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case target.Before(firstDt):
-			hi = mid - 1
-		case target.After(lastDt):
-			lo = mid + 1
-		default:
-			hit = mid
-			lo = hi + 1 // found a spanning page, exit the search
-		}
-	}
-	if hit == 0 {
-		return nil, nil // target datetime falls outside every page's range
-	}
-
-	// scan left from the hit page while pages still contain the target datetime
-	for page := hit; page >= 1; page-- {
-		res, err := getPage(page)
-		if err != nil {
-			return nil, err
-		}
-		if len(res.Bookings) == 0 {
-			// an empty page reached only via the contiguous scan (never the
-			// bisection) is inconclusive, not "not found": the target's row may
-			// live on this now-blank page. Treating it as absent could drive a
-			// wrongful refund (spec §3.3).
-			return nil, fmt.Errorf("empty page %d during left contiguous scan (inconclusive, must retry)", page)
-		}
-		f, matchErr := matchPage(res, target, direction, passport, loc)
-		if f != nil {
-			return f, nil
-		}
-		if matchErr != nil {
-			return nil, matchErr
-		}
-		contains, containsErr := pageContainsDatetime(res, target, loc)
-		if containsErr != nil {
-			return nil, containsErr
-		}
-		if !contains {
-			break
-		}
-	}
-	// scan right from the page after the hit
-	for page := hit + 1; page <= total; page++ {
-		res, err := getPage(page)
-		if err != nil {
-			return nil, err
-		}
-		if len(res.Bookings) == 0 {
-			// empty page in the contiguous scan → inconclusive (see scan-left)
-			return nil, fmt.Errorf("empty page %d during right contiguous scan (inconclusive, must retry)", page)
-		}
-		f, matchErr := matchPage(res, target, direction, passport, loc)
-		if f != nil {
-			return f, nil
-		}
-		if matchErr != nil {
-			return nil, matchErr
-		}
-		contains, containsErr := pageContainsDatetime(res, target, loc)
-		if containsErr != nil {
-			return nil, containsErr
-		}
-		if !contains {
-			break
-		}
-	}
-	return nil, nil
 }
 
 func (c *Client) listPage(userData string, page int64) (ktmb.TicketListRes, error) {

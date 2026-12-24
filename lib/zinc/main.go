@@ -69,6 +69,9 @@ type BookingPrincipalRes struct {
 	// NOTE: manually added for the zinc recovery-retry contract (zinc PR #35);
 	// regenerate via `pls sdk:gen` against a zinc carrying that PR to reconcile.
 	RecoveryRetries *int32 `json:"recoveryRetries,omitempty"`
+	// PaymentStartedAt is when tin was about to pay KTMB for the booking's
+	// current purchase attempt (manually added, see POST Booking/paying/{id})
+	PaymentStartedAt *time.Time `json:"paymentStartedAt,omitempty"`
 }
 
 // BookingRes defines model for BookingRes.
