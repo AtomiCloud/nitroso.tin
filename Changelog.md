@@ -1,3 +1,10 @@
+## [1.65.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.64.2...v1.65.0) (2026-12-24)
+
+
+### ✨ Features ✨
+
+* **poller:** sealed pool sessions in jobs, skip dead accounts ([#80](https://github.com/AtomiCloud/nitroso.tin/issues/80)) ([d7f8880](https://github.com/AtomiCloud/nitroso.tin/commit/d7f88800e9ea132ed139fccab5e8c2d51a7f5eab))
+
 ## [1.64.2](https://github.com/AtomiCloud/nitroso.tin/compare/v1.64.1...v1.64.2) (2026-12-24)
 
 
