@@ -34,7 +34,7 @@ ktmb:
   fastTls: false
 buyer:
   backoffLimit: 3
-  contactNumber: '0000000000'
+  contactNumber: '' # set via ATOMI_BUYER__CONTACTNUMBER (Secret); never commit a real number
   sleepBuffer: 3
   scheme: http
   host: localhost
@@ -155,7 +155,7 @@ enricher:
   group: enricher
   backoffLimit: 3
 
-  email: owner-contact@example.invalid
+  email: '' # set via ATOMI_ENRICHER__EMAIL (Secret); never commit an account
   password: ''
 
   userDataKey: ktmb:userData

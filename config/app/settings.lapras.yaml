@@ -23,7 +23,7 @@ auth:
     descopeAccessKey: ''
 
 enricher:
-  email: owner-contact@example.invalid
+  email: '' # set via ATOMI_ENRICHER__EMAIL (Secret); never commit an account
 
 buyer:
   scheme: http

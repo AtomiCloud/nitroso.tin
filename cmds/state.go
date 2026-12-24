@@ -18,3 +18,10 @@ type State struct {
 	Psm              string
 	Ps               string
 }
+
+// EnricherLoginCommands sign in to KTMB with the enricher account; main requires
+// enricher.email for them before the command starts.
+var EnricherLoginCommands = map[string]bool{
+	"enricher": true, "terminator": true, "recoverer": true, "recover": true,
+	"prober": true, "spawner": true, "print-ticket": true, "ktmb-cost-backfill": true,
+}
