@@ -1,3 +1,10 @@
+## [1.64.1](https://github.com/AtomiCloud/nitroso.tin/compare/v1.64.0...v1.64.1) (2026-12-24)
+
+
+### 🐛 Bug Fixes 🐛
+
+* **buyer:** never put a booking with an unclear payment back on sale ([#73](https://github.com/AtomiCloud/nitroso.tin/issues/73)) ([779e7a7](https://github.com/AtomiCloud/nitroso.tin/commit/779e7a715006cfe47cd562f34ff919a527ad60a3))
+
 ## [1.64.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.63.0...v1.64.0) (2026-12-24)
 
 
