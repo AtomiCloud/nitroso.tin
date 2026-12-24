@@ -3,8 +3,10 @@ package ktmb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/rs/zerolog"
 )
@@ -107,19 +109,32 @@ func (k *Ktmb) Login(email string, password string) (GenericRes[LoginRes], error
 // Always call after a manual poll/booking flow to free the single-session lock
 // (KTMB allows only one active session per account).
 func (k *Ktmb) Logout(userData string) (GenericRes[*interface{}], error) {
-	client := NewHttp[map[string]string, GenericRes[*interface{}]](k.NewApi())
+	// KTMB can repeat what it does not like: the http client must not log this answer
+	api, quiet := k.NewApi(), zerolog.Nop()
+	api.logger = &quiet
+	client := NewHttp[map[string]string, GenericRes[*interface{}]](api)
+	hide := func(text string) string { return strings.ReplaceAll(text, userData, "<token>") }
 	var r GenericRes[*interface{}]
 	// KTMB refuses an empty body ("A non-empty request body is required.", 2026-12-23). Whether it
 	// wants anything in it is not known, so the token goes into the body only if {} is refused.
 	for _, body := range []map[string]string{{}, {"userData": userData}} {
 		var err error
 		r, err = client.SendWith("POST", "v1/account/Logout", body, map[string]string{"userData": userData})
+		var status *HttpStatusError
+		badRequest := errors.As(err, &status) && status.StatusCode == http.StatusBadRequest
 		if err != nil {
-			k.logger.Error().Err(err).Msg("Failed to logout")
+			err = errors.New(hide(err.Error()))
+			k.logger.Error().Err(err).Int("bodyFields", len(body)).Msg("Failed to logout")
+			if badRequest && len(body) == 0 {
+				continue
+			}
 			return GenericRes[*interface{}]{}, err
 		}
 		if r.Status {
 			break
+		}
+		for i := range r.Messages {
+			r.Messages[i] = hide(r.Messages[i])
 		}
 		k.logger.Warn().Strs("messages", r.Messages).Int("bodyFields", len(body)).Msg("KTMB refused the logout")
 	}

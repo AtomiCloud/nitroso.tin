@@ -11,8 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmb"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmblimit"
+	"github.com/AtomiCloud/nitroso-tin/lib/otelredis"
 	"github.com/urfave/cli/v2"
 )
 
@@ -89,6 +91,14 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 		return state.logoutCached(ctx, &k, c.Bool("dry-run"), c.String("fingerprint"))
 	}
 
+	mainRedis := otelredis.New(state.Config.Cache["main"])
+	defer func() { _ = mainRedis.Close() }()
+	encr := encryptor.NewSymEncryptor[ktmb.LoginRes](state.Config.Encryptor.Key, log)
+	keeper := tokenKeeper{redis: mainRedis.Client, key: cfg.LoginKey, landscape: state.Config.App.Landscape, encrypt: encr.Encrypt, pause: time.Second, log: log}
+	if err := keeper.ready(ctx); err != nil {
+		return err
+	}
+
 	login, err := k.Login(account.Email, account.Password)
 	if err != nil {
 		return err
@@ -101,14 +111,17 @@ func (state *State) KtmbLimitTest(c *cli.Context) (err error) {
 		for try := 0; try < 3; try++ {
 			if out, e := k.Logout(user); e == nil && out.Status {
 				log.Info().Msg("logged out")
-				return nil
+				return keeper.drop(context.WithoutCancel(ctx))
 			}
 			time.Sleep(time.Second)
 		}
-		log.Error().Msg("NOT LOGGED OUT")
+		log.Error().Bool("tokenKept", keeper.kept != "").Str("fingerprint", fingerprint(user)).Msg("NOT LOGGED OUT: end this session with logout-cached --fingerprint")
 		return errors.New("not logged out")
 	})
 	defer func() { err = errors.Join(err, logout()) }()
+	if err := keeper.keep(context.WithoutCancel(ctx), user); err != nil {
+		return err // and log out, the token is still in hand
+	}
 	log.Info().Float64("balance", login.Data.EWalletAmount).Str("currency", login.Data.EWalletCurrency).Msg("Logged in")
 	if test == "balance" {
 		return nil

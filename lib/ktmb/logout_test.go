@@ -15,11 +15,15 @@ func TestLogoutSendsABody(t *testing.T) {
 	for name, tc := range map[string]struct {
 		accept string // the body KTMB is happy with
 		bodies string
+		status int // the HTTP status of a refusal, 0 = 200
 		ok     bool
+		fails  bool
 	}{
-		"any body will do":   {accept: "{}", bodies: "{}", ok: true},
-		"it wants the token": {accept: `{"userData":"secret-token"}`, bodies: `{} {"userData":"secret-token"}`, ok: true},
-		"it refuses":         {accept: "-", bodies: `{} {"userData":"secret-token"}`},
+		"any body will do":      {accept: "{}", bodies: "{}", ok: true},
+		"it wants the token":    {accept: `{"userData":"secret-token"}`, bodies: `{} {"userData":"secret-token"}`, ok: true},
+		"400 without the token": {accept: `{"userData":"secret-token"}`, bodies: `{} {"userData":"secret-token"}`, status: 400, ok: true},
+		"400 in any case":       {accept: "-", bodies: `{} {"userData":"secret-token"}`, status: 400, fails: true},
+		"it refuses":            {accept: "-", bodies: `{} {"userData":"secret-token"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var bodies []string
@@ -33,14 +37,17 @@ func TestLogoutSendsABody(t *testing.T) {
 					_, _ = w.Write([]byte(`{"status":true,"messages":[]}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"status":false,"messages":["no"]}`))
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = w.Write([]byte(`{"status":false,"messages":["The value secret-token is not valid"]}`))
 			}))
 			defer srv.Close()
 			var out bytes.Buffer
 			log := zerolog.New(&out)
 			k := New(srv.URL, srv.URL, "sig", &log, nil, WarmConfig{})
 			res, err := k.Logout("secret-token")
-			if err != nil || res.Status != tc.ok || strings.Join(bodies, " ") != tc.bodies {
+			if (err != nil) != tc.fails || res.Status != tc.ok || strings.Join(bodies, " ") != tc.bodies {
 				t.Errorf("status %v, err %v, bodies %v", res.Status, err, bodies)
 			}
 			if strings.Contains(out.String(), "secret") {
