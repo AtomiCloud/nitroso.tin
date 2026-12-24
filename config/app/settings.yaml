@@ -197,6 +197,13 @@ poller:
   # run ~120s, so ~60s keeps two generations overlapping); 0 = no dedupe
   generationKey: 'ktmb:poller-generation'
   minGenerationSeconds: 55
+  # true = jobs carry the pool session SEALED (+ the account's id), never the plain KTMB token.
+  # Needs ATOMI_ENCRYPTOR__KEY (same value as tin's) in the helium pollee secret and a helium
+  # image that reads `sealed`; keep false until both are there.
+  sealSessions: false
+  # true = new jobs skip the pool accounts whose session helium marked dead (ktmb:pool:dead:<id>:<fp>
+  # in the live redis). Needs a helium that sets the markers (the same release as `sealed`).
+  skipDeadSessions: false
   pollee:
     namespace: 'nitroso'
     image: ''

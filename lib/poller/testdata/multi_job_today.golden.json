@@ -1,0 +1,120 @@
+{
+  "metadata": {
+    "name": "helium-pollee-NAME",
+    "namespace": "nitroso",
+    "creationTimestamp": null,
+    "ownerReferences": [
+      {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "",
+        "uid": ""
+      }
+    ]
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "template": {
+      "metadata": {
+        "creationTimestamp": null,
+        "labels": {
+          "atomi.cloud/landscape": "raichu",
+          "atomi.cloud/layer": "2",
+          "atomi.cloud/module": "pollee",
+          "atomi.cloud/platform": "nitroso",
+          "atomi.cloud/service": "helium"
+        },
+        "annotations": {
+          "atomi.cloud/landscape": "raichu",
+          "atomi.cloud/layer": "2",
+          "atomi.cloud/module": "pollee",
+          "atomi.cloud/platform": "nitroso",
+          "atomi.cloud/service": "helium"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "config-volume",
+            "configMap": {
+              "name": "helium-pollee-config",
+              "items": [
+                {
+                  "key": "raichu.config.yaml",
+                  "path": "raichu.config.yaml"
+                }
+              ]
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "helium-pollee",
+            "image": "ghcr.io/example/helium:1.0.0",
+            "command": [
+              "bun",
+              "run",
+              "index.js",
+              "multi-watch",
+              "-d",
+              "[{\"date\":\"05-01-2027\",\"from\":\"JToW\"}]",
+              "-s",
+              "[{\"mode\":\"mobile\",\"type\":\"held\",\"delay\":10,\"proxy\":false,\"spoofIp\":true,\"token\":\"plain-ktmb-userdata-token\"}]",
+              "-i",
+              "120"
+            ],
+            "envFrom": [
+              {
+                "secretRef": {
+                  "name": "helium"
+                }
+              }
+            ],
+            "env": [
+              {
+                "name": "LANDSCAPE",
+                "value": "raichu"
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "1",
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "400m",
+                "memory": "256Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "config-volume",
+                "mountPath": "/app/config/app/raichu.config.yaml",
+                "subPath": "raichu.config.yaml"
+              }
+            ],
+            "securityContext": {
+              "capabilities": {
+                "drop": ["ALL"]
+              },
+              "runAsUser": 1000,
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "readOnlyRootFilesystem": true,
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "runAsUser": 1000,
+          "runAsGroup": 1000,
+          "runAsNonRoot": true,
+          "fsGroup": 1000
+        }
+      }
+    },
+    "ttlSecondsAfterFinished": 180
+  },
+  "status": {}
+}
