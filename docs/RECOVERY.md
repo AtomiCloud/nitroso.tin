@@ -124,7 +124,7 @@ payment start but not `paymentConfirmed`; KTMB's duplicate-passport check is the
 
 A queue item is the only record of a payment once an admin reverts the booking by force, so it is never
 just dropped: with ticket numbers it still completes the booking; without them the recoverer looks for the
-ticket first; it waits while a newer purchase of the booking runs; and if the booking was refunded
+ticket first; it waits while a newer purchase of the booking can still be running; and if the booking was refunded
 meanwhile it asks zinc for a KTMB check, so staff hear about a ticket to give back.
 
 "No ticket" also needs a list that did not move: the first page is read again after the scan, and a list
@@ -204,11 +204,11 @@ claiming booking / NotFound / Departed / Error), and writes it back via
 `POST Booking/ktmb-check/{checkId}/result`. argon polls `GET Booking/{id}/ktmb-check`. A
 check never refunds, recycles or marks anything.
 
-Two cases decide about money, so there only a ticket that KTMB still prints counts, and anything
-unclear is an `Error`, never a "no":
+Two cases decide about money (zinc accepts any fresh "no" for a refund, whoever asked), so there only a
+ticket that KTMB still prints counts, and anything unclear is an `Error`, never a "no":
 
-- **`attach: true`** (a cancel of a booking in `RequireManualIntervention`): zinc refunds only after a fresh
-  `NotFound`. A live ticket that no other booking records completes the booking instead.
+- **a booking in `RequireManualIntervention`**: with `attach: true` (a cancel asked for the check) a live
+  ticket that no other booking records completes the booking; otherwise it is only reported.
 - **a booking that was already refunded**: `Found` tells staff to give the ticket back at KTMB.
 
 Every drain tick also calls zinc `POST Booking/ktmb-check/recheck-refunds`: zinc queues a check again, at

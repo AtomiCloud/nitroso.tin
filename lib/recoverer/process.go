@@ -110,13 +110,27 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 	earlier := bookStatus == "Buying" && dto.PaymentStamped && !samePayment(stamp, dto.PaymentStartedAt)
 	if bookStatus == "Pending" && paymentUnclear(dto) || earlier {
 		if dto.BookingNo != "" && dto.TicketNo != "" {
-			l.Warn().Str("bookingNo", dto.BookingNo).Msg("Booking is on sale but its ticket is paid, force completing")
-			return c.forceComplete(ctx, dto.BookingId, dto.BookingNo, dto.TicketNo)
+			state, pdf, err := c.ticketState(ctx, foundTicket{BookingNo: dto.BookingNo, TicketNo: dto.TicketNo})
+			if err != nil {
+				return err
+			}
+			if state == ticketCancelled {
+				l.Info().Str("bookingNo", dto.BookingNo).Msg("The ticket of the earlier attempt was given back at KTMB, the booking goes on without it")
+				return nil
+			}
+			l.Warn().Str("bookingNo", dto.BookingNo).Msg("Booking is on sale but its ticket is paid, completing it")
+			return c.completeBooking(ctx, dto.BookingId, dto.BookingNo, dto.TicketNo, pdf)
 		}
-		if earlier {
+		if !earlier {
+			return c.settleOnSale(ctx, l, dto)
+		}
+		// wait for the newer purchase only while it can be alive. Without a payment
+		// start the reverter ends it; with an old one its buyer is gone, and this
+		// item takes that payment over
+		if stamp == nil || c.paymentTooRecent(lib.RecoverDto{PaymentStartedAt: stamp}, time.Now()) {
 			return errNewerPurchase
 		}
-		return c.settleOnSale(ctx, l, dto)
+		l.Warn().Msg("The newer purchase of this booking died too, settling both payments")
 	}
 	if stamp != nil {
 		dto.PaymentStartedAt = stamp

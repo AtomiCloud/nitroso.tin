@@ -84,8 +84,9 @@ func (c *Client) CheckBooking(ctx context.Context, bookingId string, attach bool
 	}
 
 	bookStatus := lib.Deref(booking.Principal.Status)
-	attach = attach && bookStatus == "RequireManualIntervention" && lib.Deref(booking.Principal.BookingNo) == ""
-	if attach || refundedStatuses[bookStatus] {
+	review := bookStatus == "RequireManualIntervention" && lib.Deref(booking.Principal.BookingNo) == ""
+	attach = attach && review
+	if review || refundedStatuses[bookStatus] {
 		// money depends on this answer: KTMB lists cancelled tickets too, so only
 		// one it still prints counts
 		return c.checkLive(ctx, dto, target, attach)
