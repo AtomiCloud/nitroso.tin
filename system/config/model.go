@@ -238,6 +238,16 @@ type PollerConfig struct {
 	GenerationKey        string
 	MinGenerationSeconds int
 
+	// SealSessions hands each pollee job the pool account's SEALED session (nonce:cipher) and its
+	// id instead of the plain KTMB token, so the token never stands in the job's command line.
+	// The pollee opens it with ATOMI_ENCRYPTOR__KEY, which must be in its secret BEFORE this is on,
+	// and its helium image must be one that reads `sealed`.
+	SealSessions bool
+
+	// SkipDeadSessions makes new jobs skip the pool accounts whose session helium marked dead in the
+	// live redis (ktmb:pool:dead:<id>:<fp>). Default off: every account is picked, as before.
+	SkipDeadSessions bool
+
 	Pollee PolleeConfig
 }
 

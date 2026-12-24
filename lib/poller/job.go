@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"strconv"
 	"strings"
 )
 
@@ -30,6 +31,9 @@ type HeliumJobCreator struct {
 	podUID       types.UID
 	pool         *pool.Pool
 	shardSize    int
+	// sealSessions: hand the job the account's SEALED session (and its id), never the plain token.
+	// false = the job is exactly what it always was: the plain token, no account fields.
+	sealSessions bool
 }
 
 // PollProfile is how hard a group of targets is watched: streams per pod and
@@ -56,10 +60,18 @@ type HeliumSetting struct {
 	Delay   int    `json:"delay"`           // inter-poll sleep, milliseconds
 	Proxy   bool   `json:"proxy"`           // false = direct (no proxy)
 	SpoofIp bool   `json:"spoofIp"`         // true = send a spoofed X-Real-IP
-	Token   string `json:"token,omitempty"` // mobile only: KTMB userData session
+	Token   string `json:"token,omitempty"` // mobile only: KTMB userData session (the old way; plain text in the job)
+
+	// Pool account naming, never secret: Account is a hash of the email, AccountFp names the session
+	// (a new login is a new one). helium raises the dead-session alarm with them.
+	Account   string `json:"account,omitempty"`
+	AccountFp string `json:"accountFp,omitempty"`
+	// Sealed is the session as it stands encrypted in the pool (nonce:cipher). helium opens it with
+	// ATOMI_ENCRYPTOR__KEY. Used INSTEAD of Token, so no plain token is ever in the job.
+	Sealed string `json:"sealed,omitempty"`
 }
 
-func NewHeliumJobCreator(kubectl *kubernetes.Clientset, polleeConfig config.PolleeConfig, appConfig config.AppConfig, logger *zerolog.Logger, podName string, podUID types.UID, p *pool.Pool, shardSize int) *HeliumJobCreator {
+func NewHeliumJobCreator(kubectl *kubernetes.Clientset, polleeConfig config.PolleeConfig, appConfig config.AppConfig, logger *zerolog.Logger, podName string, podUID types.UID, p *pool.Pool, shardSize int, sealSessions bool) *HeliumJobCreator {
 	return &HeliumJobCreator{
 		kubectl:      kubectl,
 		namespace:    polleeConfig.Namespace,
@@ -73,6 +85,7 @@ func NewHeliumJobCreator(kubectl *kubernetes.Clientset, polleeConfig config.Poll
 		podUID:       podUID,
 		pool:         p,
 		shardSize:    shardSize,
+		sealSessions: sealSessions,
 	}
 }
 
@@ -126,35 +139,85 @@ func (h HeliumJobCreator) CreateMultiJob(ctx context.Context, job []HeliumJob, p
 	return nil
 }
 
-func (h HeliumJobCreator) createMultiPod(ctx context.Context, job []HeliumJob, delay int) error {
+// PollSetting is the one mobile stream a pod runs, for one pool account.
+//   - sealSessions on: the session stays encrypted (Sealed), with the account's id and session
+//     fingerprint (Account, AccountFp) for helium's dead-session alarm. No plain token.
+//   - sealSessions off: byte for byte what it was before: the plain token and nothing else.
+func (h HeliumJobCreator) PollSetting(acct pool.Account, delay int) (HeliumSetting, error) {
+	s := HeliumSetting{Mode: "mobile", Type: "held", Delay: delay, Proxy: false, SpoofIp: true}
+	if h.sealSessions {
+		s.Sealed = acct.Sealed
+		s.Account = acct.ID
+		s.AccountFp = acct.Fp
+		return s, nil
+	}
+	token, err := h.pool.Open(acct)
+	if err != nil {
+		return s, err
+	}
+	s.Token = token
+	return s, nil
+}
 
-	jobClient := h.kubectl.BatchV1().Jobs(h.namespace)
+// multiCommand is the container command of a multi-watch pod. Everything in it is visible to anyone
+// who can read pods, jobs or events: it must hold no secret.
+func multiCommand(targets, settings []byte, intervalSeconds int) []string {
+	return []string{
+		"bun",
+		"run",
+		"index.js",
+		"multi-watch",
+		"-d",
+		string(targets),
+		"-s",
+		string(settings),
+		"-i",
+		strconv.Itoa(intervalSeconds),
+	}
+}
+
+func (h HeliumJobCreator) createMultiPod(ctx context.Context, job []HeliumJob, delay int) error {
+	// Resolve one random, healthy KTMB pool account, once per job.
+	// It fans out across every target via the single mobile stream below.
+	acct, err := h.pool.PickAccount(ctx)
+	if err != nil {
+		h.logger.Error().Err(err).Msg("Failed to pick userData from pool for helium mobile stream")
+		return err
+	}
+	jb, err := h.buildMultiJob(job, delay, acct)
+	if err != nil {
+		return err
+	}
+	_, err = h.kubectl.BatchV1().Jobs(h.namespace).Create(ctx, jb, metav1.CreateOptions{})
+	if err != nil {
+		h.logger.Info().Msg("Failed to create job")
+		return err
+	}
+	return nil
+}
+
+// buildMultiJob renders the Job of one pod: its targets and its pool account.
+func (h HeliumJobCreator) buildMultiJob(job []HeliumJob, delay int, acct pool.Account) (*batchv1.Job, error) {
 
 	// targets (-d): all (date, direction) pairs this pod should poll.
 	data, err := json.Marshal(job)
 	if err != nil {
 		h.logger.Error().Err(err).Msg("Failed to marshal helium job ")
-		return err
-	}
-
-	// Resolve one random KTMB userData from the session pool, once per job.
-	// It fans out across every target via the single mobile stream below.
-	token, err := h.pool.Pick(ctx)
-	if err != nil {
-		h.logger.Error().Err(err).Msg("Failed to pick userData from pool for helium mobile stream")
-		return err
+		return nil, err
 	}
 
 	// settings (-s): a single mobile stream per target — IP-spoofed, held
 	// (cached search token), polling at the profile's inter-poll delay (10ms at
 	// full power).
-	settings := []HeliumSetting{
-		{Mode: "mobile", Type: "held", Delay: delay, Proxy: false, SpoofIp: true, Token: token},
+	setting, err := h.PollSetting(acct, delay)
+	if err != nil {
+		h.logger.Error().Err(err).Msg("Failed to read the session of the picked pool account")
+		return nil, err
 	}
-	settingsData, err := json.Marshal(settings)
+	settingsData, err := json.Marshal([]HeliumSetting{setting})
 	if err != nil {
 		h.logger.Error().Err(err).Msg("Failed to marshal helium settings")
-		return err
+		return nil, err
 	}
 
 	var backOffLimit int32 = 0
@@ -198,20 +261,9 @@ func (h HeliumJobCreator) createMultiPod(ctx context.Context, job []HeliumJob, d
 		},
 		Containers: []v1.Container{
 			{
-				Name:  "helium-pollee",
-				Image: fmt.Sprintf("%s:%s", h.image, h.version),
-				Command: []string{
-					"bun",
-					"run",
-					"index.js",
-					"multi-watch",
-					"-d",
-					string(data),
-					"-s",
-					string(settingsData),
-					"-i",
-					"120", // 2 minutes
-				},
+				Name:    "helium-pollee",
+				Image:   fmt.Sprintf("%s:%s", h.image, h.version),
+				Command: multiCommand(data, settingsData, 120), // 2 minutes
 				// Measured in raichu (2026-10-09, cgroup counters over 10s, 5 pods):
 				// 210-280m CPU and ~90Mi memory (peak 97Mi). Requesting a full core
 				// and 1Gi left whole-core-sized gaps the scheduler could not fill, so
@@ -300,12 +352,7 @@ func (h HeliumJobCreator) createMultiPod(ctx context.Context, job []HeliumJob, d
 		},
 	}
 
-	_, err = jobClient.Create(ctx, jb, metav1.CreateOptions{})
-	if err != nil {
-		h.logger.Info().Msg("Failed to create job")
-		return err
-	}
-	return nil
+	return jb, nil
 }
 
 func (h HeliumJobCreator) CreateJob(ctx context.Context, job HeliumJob) error {
