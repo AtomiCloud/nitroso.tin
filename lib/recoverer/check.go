@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/AtomiCloud/nitroso-tin/lib"
 	"github.com/AtomiCloud/nitroso-tin/lib/zinc"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
@@ -19,6 +20,10 @@ import (
 // to resolve a Recovering booking (scanOurAccount / claimant) and writes the
 // answer back to zinc. Strictly READ-ONLY: a check never completes, refunds,
 // recycles or marks anything — the only zinc write is the check result.
+//
+// One exception: a request with Attach comes from a cancel of a booking in
+// manual intervention. Its money must not go back while KTMB holds a live ticket
+// for it, so there a ticket that is found completes the booking.
 
 const (
 	CheckFound    = "Found"
@@ -31,6 +36,7 @@ const (
 type checkRequest struct {
 	CheckId   uuid.UUID `json:"checkId"`
 	BookingId uuid.UUID `json:"bookingId"`
+	Attach    bool      `json:"attach"`
 }
 
 // CheckResult is the answer for one booking
@@ -47,10 +53,17 @@ type CheckResult struct {
 // ticketScanner is scanOurAccount's shape, injectable for tests
 type ticketScanner func(ctx context.Context, target time.Time, direction, passport string) (*foundTicket, error)
 
+// refundedStatuses are the zinc states whose customer has the money back
+var refundedStatuses = map[string]bool{
+	"Cancelled": true,
+	"Refunded":  true,
+	"Duplicate": true,
+}
+
 // CheckBooking answers "does OUR KTMB account hold a ticket for this
 // booking's passenger/date/direction?" as of now. It never returns an error:
-// every failure is reported to the admin as an Error result.
-func (c *Client) CheckBooking(ctx context.Context, bookingId string, now time.Time, scan ticketScanner) CheckResult {
+// every failure is reported to the admin as an Error result. attach: see above.
+func (c *Client) CheckBooking(ctx context.Context, bookingId string, attach bool, now time.Time, scan ticketScanner) CheckResult {
 	booking, status, err := c.getBooking(ctx, bookingId)
 	if err != nil {
 		return CheckResult{Status: CheckError, Error: err.Error()}
@@ -68,6 +81,14 @@ func (c *Client) CheckBooking(ctx context.Context, bookingId string, now time.Ti
 	// ProcessItem, which parks those for a human)
 	if !target.After(now.In(c.loc)) {
 		return CheckResult{Status: CheckDeparted}
+	}
+
+	bookStatus := lib.Deref(booking.Principal.Status)
+	attach = attach && bookStatus == "RequireManualIntervention" && lib.Deref(booking.Principal.BookingNo) == ""
+	if attach || refundedStatuses[bookStatus] {
+		// money depends on this answer: KTMB lists cancelled tickets too, so only
+		// one it still prints counts
+		return c.checkLive(ctx, dto, target, attach)
 	}
 
 	found, err := scan(ctx, target, dto.Direction, dto.PassportNumber)
@@ -92,6 +113,75 @@ func (c *Client) CheckBooking(ctx context.Context, bookingId string, now time.Ti
 	return res
 }
 
+// checkLive looks for a LIVE ticket on our account that no Completed booking
+// owns. With attach it completes the booking with it. "NotFound" is only
+// answered when every ticket seen is cancelled or owned by another booking and
+// the whole list was read; anything unclear is an Error, never a "no".
+func (c *Client) checkLive(ctx context.Context, dto lib.RecoverDto, target time.Time, attach bool) CheckResult {
+	failed := func(format string, args ...any) CheckResult {
+		return CheckResult{Status: CheckError, Error: fmt.Sprintf(format, args...)}
+	}
+	matches, scanErr := c.scanAccount(ctx, target, dto.Direction, dto.PassportNumber)
+	if len(matches) == 0 && scanErr == nil {
+		return CheckResult{Status: CheckNotFound}
+	}
+	if len(matches) == 0 {
+		return failed("KTMB scan inconclusive: %v", scanErr)
+	}
+	slot, err := c.slotBookings(ctx, dto)
+	if err != nil {
+		return failed("could not look up which booking claims the ticket: %v", err)
+	}
+	var unclear error
+	var owned *CheckResult
+	for _, m := range matches {
+		holder := holderOf(slot, dto.BookingId, m.BookingNo)
+		if holder != nil && lib.Deref(holder.Status) == "Completed" {
+			// another booking's ticket: worth telling an admin, no reason to
+			// hold back a cancel
+			id := holder.Id
+			owned = &CheckResult{Status: CheckFound, KtmbBookingNo: m.BookingNo, KtmbTicketNo: m.TicketNo, ClaimedBy: &id}
+			continue
+		}
+		state, pdf, err := c.ticketState(ctx, m)
+		if err != nil {
+			unclear = err
+			continue
+		}
+		if state != ticketLive {
+			continue
+		}
+		res := CheckResult{Status: CheckFound, KtmbBookingNo: m.BookingNo, KtmbTicketNo: m.TicketNo}
+		if !attach {
+			return res
+		}
+		if holder != nil {
+			// it was bought for a booking that gave it back or is still in flight
+			unclear = fmt.Errorf("ticket %s is live but recorded on booking %s (%s)", m.BookingNo, holder.Id, lib.Deref(holder.Status))
+			continue
+		}
+		if err := c.completeBooking(ctx, dto.BookingId, m.BookingNo, m.TicketNo, pdf); err != nil {
+			return failed("KTMB holds ticket %s, but completing the booking with it failed: %v", m.BookingNo, err)
+		}
+		c.logger.Warn().Ctx(ctx).Str("bookingId", dto.BookingId).Str("ktmbBookingNo", m.BookingNo).
+			Msg("A cancel was asked for, but KTMB holds the ticket: booking completed instead")
+		if self, e := uuid.Parse(dto.BookingId); e == nil {
+			res.ClaimedBy = &self
+		}
+		return res
+	}
+	if unclear != nil {
+		return failed("%v", unclear)
+	}
+	if scanErr != nil {
+		return failed("KTMB scan inconclusive: %v", scanErr)
+	}
+	if owned != nil && !attach {
+		return *owned
+	}
+	return CheckResult{Status: CheckNotFound}
+}
+
 // checkTimeout bounds one check (zinc reads + KTMB scan + result write) so a
 // stalled request cannot hold up the drain/sweep loop it runs in
 const checkTimeout = 2 * time.Minute
@@ -104,7 +194,7 @@ func (c *Client) answerCheck(parent context.Context, req checkRequest) {
 	ctx, cancel := context.WithTimeout(parent, checkTimeout)
 	defer cancel()
 	l := c.logger.With().Ctx(ctx).Str("checkId", req.CheckId.String()).Str("bookingId", req.BookingId.String()).Logger()
-	res := c.CheckBooking(ctx, req.BookingId.String(), time.Now(), c.scanOurAccount)
+	res := c.CheckBooking(ctx, req.BookingId.String(), req.Attach, time.Now(), c.scanOurAccount)
 	l.Info().Str("result", res.Status).Str("ktmbBookingNo", res.KtmbBookingNo).Msg("KTMB account check answered")
 
 	var err error
