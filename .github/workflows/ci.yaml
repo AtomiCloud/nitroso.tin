@@ -39,14 +39,13 @@ jobs:
       contents: read
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan the new commits
-        run: ./scripts/ci/private-data.sh "$BASE" "$HEAD"
+      - name: Scan everything since the clean base
+        run: ./scripts/ci/private-data.sh "$HEAD"
         env:
-          BASE: ${{ github.event.before }}
           HEAD: ${{ github.sha }}
           PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
 
