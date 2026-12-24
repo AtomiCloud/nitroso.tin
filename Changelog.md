@@ -1,3 +1,10 @@
+## [1.63.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.62.0...v1.63.0) (2026-12-24)
+
+
+### 🧪 Tests 🧪
+
+* **prober:** do not depend on the time of day ([4e3d3c0](https://github.com/AtomiCloud/nitroso.tin/commit/4e3d3c0fd32dcf10850997d041510c795be70baf))
+
 ## [1.62.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.61.1...v1.62.0) (2026-12-23)
 
 
