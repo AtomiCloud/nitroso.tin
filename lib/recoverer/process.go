@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +31,32 @@ var terminalStatuses = map[string]bool{
 	"RequireManualIntervention": true,
 }
 
+// errPaymentTooRecent: KTMB shows no ticket, but the payment started so recently
+// that its list may not show it yet
+var errPaymentTooRecent = errors.New("payment started too recently to trust an empty KTMB ticket list")
+
+// defaultPaymentSettle applies when Recoverer.PaymentSettleMinutes is unset
+const defaultPaymentSettle = 10 * time.Minute
+
+func (c *Client) paymentTooRecent(dto lib.RecoverDto, now time.Time) bool {
+	settle := time.Duration(c.config.PaymentSettleMinutes) * time.Minute
+	if settle <= 0 {
+		settle = defaultPaymentSettle
+	}
+	return dto.PaymentStartedAt != nil && now.Sub(*dto.PaymentStartedAt) < settle
+}
+
+// paymentUnclear reports whether KTMB may have been paid for this attempt
+func paymentUnclear(dto lib.RecoverDto) bool {
+	return dto.PaymentStartedAt != nil || dto.PaymentConfirmed
+}
+
+// samePayment compares zinc's stored payment start with the one an item carries
+// (the database rounds to microseconds)
+func samePayment(a, b *time.Time) bool {
+	return a != nil && b != nil && a.Sub(*b).Abs() < time.Millisecond
+}
+
 // ProcessItem classifies and resolves one parked booking. An error return
 // means "retry later" (the caller re-queues); nil means resolved or dropped.
 func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
@@ -53,6 +80,17 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 	if terminalStatuses[bookStatus] {
 		l.Info().Str("status", bookStatus).Msg("Booking already resolved or parked, dropping recover item")
 		return nil
+	}
+
+	stamp := booking.Principal.PaymentStartedAt
+	if dto.PaymentStamped && (bookStatus == "Pending" || bookStatus == "Buying") && !samePayment(stamp, dto.PaymentStartedAt) {
+		// that attempt was settled and the booking went back on sale (and may be
+		// in a new purchase right now): this item is out of date
+		l.Info().Str("status", bookStatus).Msg("The payment of this recover item was already settled, dropping it")
+		return nil
+	}
+	if stamp != nil {
+		dto.PaymentStartedAt = stamp
 	}
 
 	// legacy corruption (booking rolled back to a non-completed status after its
@@ -98,7 +136,7 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 		return c.markManualIntervention(ctx, dto.BookingId)
 	}
 
-	matches, scanErr := c.scanOurAccountAll(ctx, target, dto.Direction, dto.PassportNumber)
+	matches, scanErr := c.scanAccount(ctx, target, dto.Direction, dto.PassportNumber)
 	if len(matches) > 0 {
 		// scanErr (if any) means the list may hold more matches than we saw;
 		// resolveFound only lets that pass where acting on what we saw is safe
@@ -109,6 +147,10 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 		// row) must never fall through to a refund — only a definitive not-found does
 		l.Error().Err(scanErr).Msg("KTMB ticket scan inconclusive, will retry")
 		return scanErr
+	}
+
+	if paymentUnclear(dto) {
+		return c.settleNoTicket(ctx, l, dto)
 	}
 
 	// not on our account: the passenger holds this seat via another channel
@@ -123,6 +165,22 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 	// is exhausted (409) do we refund as a true duplicate.
 	l.Warn().Msg("Ticket not on our KTMB account, requesting recycle before duplicate")
 	return c.recycleOrDuplicate(ctx, l, dto.BookingId, true)
+}
+
+// settleNoTicket resolves a booking whose KTMB payment had no clear answer, once
+// a full scan shows no ticket for it. There was no duplicate passport, so it
+// never ends as a Duplicate refund.
+func (c *Client) settleNoTicket(ctx context.Context, l zerolog.Logger, dto lib.RecoverDto) error {
+	if c.paymentTooRecent(dto, time.Now()) {
+		return errPaymentTooRecent
+	}
+	if dto.PaymentConfirmed {
+		// KTMB took the payment but shows no ticket: buying again could pay twice
+		l.Error().Msg("KTMB accepted the payment but holds no ticket, parking for manual intervention")
+		return c.markManualIntervention(ctx, dto.BookingId)
+	}
+	l.Warn().Msg("KTMB holds no ticket for this booking, putting it back on sale")
+	return c.recycleOrDuplicate(ctx, l, dto.BookingId, false)
 }
 
 // resolveFound decides what to do with the tickets for this passenger+slot
@@ -184,6 +242,19 @@ func (c *Client) resolveFound(ctx context.Context, l zerolog.Logger, dto lib.Rec
 		}
 		l.Warn().Str("ktmbBookingNo", m.BookingNo).Msg("Unrecorded ticket on our KTMB account is cancelled, ignoring it")
 		deadUnrecorded++
+	}
+	if paymentUnclear(dto) {
+		// none of the tickets seen is ours, but ours may be missing from the
+		// list: nothing below may conclude that from a partial or early scan
+		if partial != nil {
+			return fmt.Errorf("payment has no clear answer and the KTMB scan was inconclusive, will retry: %w", partial)
+		}
+		if c.paymentTooRecent(dto, time.Now()) {
+			return errPaymentTooRecent
+		}
+		if dto.PaymentConfirmed {
+			return c.settleNoTicket(ctx, l, dto)
+		}
 	}
 	if len(completed) > 0 {
 		// the ticket on our account already belongs to another zinc booking
@@ -368,6 +439,14 @@ func (c *Client) scanOurAccountAll(ctx context.Context, target time.Time, direct
 	return c.findTickets(ctx, userData, target, direction, passport)
 }
 
+// scanAccount is scanOurAccountAll (scanAll overrides it in tests)
+func (c *Client) scanAccount(ctx context.Context, target time.Time, direction, passport string) ([]foundTicket, error) {
+	if c.scanAll != nil {
+		return c.scanAll(ctx, target, direction, passport)
+	}
+	return c.scanOurAccountAll(ctx, target, direction, passport)
+}
+
 // print fetches a ticket's PDF from our KTMB account (printTicket overrides it
 // in tests)
 func (c *Client) print(ctx context.Context, bookingNo, ticketNo string) ([]byte, error) {
@@ -545,16 +624,19 @@ func (c *Client) slotBookings(ctx context.Context, dto lib.RecoverDto) ([]zinc.B
 	return bookings, nil
 }
 
-// listRecovering fetches every booking currently in Recovering status,
-// paginating defensively (there should only ever be a handful).
 func (c *Client) listRecovering(ctx context.Context) ([]zinc.BookingPrincipalRes, error) {
-	recovering := "Recovering"
+	return c.listByStatus(ctx, "Recovering")
+}
+
+// listByStatus fetches every booking currently in one in-flight status,
+// paginating defensively (there should only ever be a handful).
+func (c *Client) listByStatus(ctx context.Context, bookStatus string) ([]zinc.BookingPrincipalRes, error) {
 	limit := int32(100)
 	var all []zinc.BookingPrincipalRes
 	for skip := int32(0); ; skip += limit {
 		s := skip
 		resp, err := c.zinc.GetApiVVersionBooking(ctx, "1.0", &zinc.GetApiVVersionBookingParams{
-			Status: &recovering,
+			Status: &bookStatus,
 			Limit:  &limit,
 			Skip:   &s,
 		})
@@ -564,7 +646,7 @@ func (c *Client) listRecovering(ctx context.Context) ([]zinc.BookingPrincipalRes
 		content, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("failed to list recovering bookings: status %d: %s", resp.StatusCode, string(content))
+			return nil, fmt.Errorf("failed to list %s bookings: status %d: %s", bookStatus, resp.StatusCode, string(content))
 		}
 		if readErr != nil {
 			return nil, readErr
@@ -595,6 +677,9 @@ func ReconstructDto(b zinc.BookingPrincipalRes) lib.RecoverDto {
 		Gender:         lib.Deref(b.Passenger.Gender),
 		PassportExpiry: safeHeliumExpiry(lib.Deref(b.Passenger.PassportExpiry)),
 		PassportNumber: lib.Deref(b.Passenger.PassportNumber),
+
+		PaymentStartedAt: b.PaymentStartedAt,
+		PaymentStamped:   b.PaymentStartedAt != nil,
 	}
 }
 

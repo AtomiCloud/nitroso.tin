@@ -40,6 +40,10 @@ type zincStub struct {
 	completed    []string
 	recycled     []string
 	parked       []string
+	// recovering records every POST Booking/recovering/{id}
+	recovering []string
+	// byStatus answers GET Booking?Status=... (nil → searchBody)
+	byStatus map[string][]zinc.BookingPrincipalRes
 }
 
 func (s *zincStub) server() *httptest.Server {
@@ -50,11 +54,18 @@ func (s *zincStub) server() *httptest.Server {
 				w.WriteHeader(s.searchStatus)
 				return
 			}
-			if err := json.NewEncoder(w).Encode(s.searchBody); err != nil {
+			body := s.searchBody
+			if st := r.URL.Query().Get("Status"); st != "" && s.byStatus != nil {
+				body = s.byStatus[st]
+			}
+			if err := json.NewEncoder(w).Encode(body); err != nil {
 				s.t.Fatal(err)
 			}
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/duplicate/"):
 			s.duplicated = append(s.duplicated, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/duplicate/"))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/recovering/"):
+			s.recovering = append(s.recovering, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/recovering/"))
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1.0/Booking/complete/"):
 			s.completed = append(s.completed, strings.TrimPrefix(r.URL.Path, "/api/v1.0/Booking/complete/"))

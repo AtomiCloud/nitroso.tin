@@ -33,6 +33,40 @@ func (e *RevertError) Error() string {
 	return fmt.Sprintf("ktmb transient failure (revert to pending): %+v", e.Messages)
 }
 
+// NotPaidError marks a buy that was stopped BEFORE Pay because zinc did not
+// confirm that the payment may start. No money moved; the hold must be released.
+type NotPaidError struct {
+	// the KTMB tokens of the last step, used to cancel the reservation
+	UserData    string
+	BookingData string
+	Cause       error
+}
+
+func (e *NotPaidError) Error() string {
+	return fmt.Sprintf("payment not started: %v", e.Cause)
+}
+
+func (e *NotPaidError) Unwrap() error {
+	return e.Cause
+}
+
+// PaymentUnknownError marks a buy whose Pay or Complete gave no clear answer:
+// KTMB may have taken the money and issued a ticket. Never release the hold and
+// never put the booking back on sale; the recoverer finds out.
+type PaymentUnknownError struct {
+	// Confirmed: KTMB accepted the payment, only the last step is unclear
+	Confirmed bool
+	Cause     error
+}
+
+func (e *PaymentUnknownError) Error() string {
+	return fmt.Sprintf("ktmb payment has no clear answer (payment accepted: %t): %v", e.Confirmed, e.Cause)
+}
+
+func (e *PaymentUnknownError) Unwrap() error {
+	return e.Cause
+}
+
 // PurchasedError marks a purchase that SUCCEEDED on KTMB (payment captured,
 // booking confirmed) but whose ticket artifacts could not be retrieved. The
 // ticket exists — callers must never treat this as a failed buy or release

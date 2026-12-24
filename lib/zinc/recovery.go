@@ -25,6 +25,27 @@ type PostApiVVersionBookingKtmbCheckCheckIdResultJSONBody struct {
 	Error              *string             `json:"error"`
 }
 
+// PostApiVVersionBookingPayingId tells zinc that tin is about to pay KTMB for a
+// Buying booking. Only a 200 (or a zinc without this route: 404) allows the payment.
+func (c *Client) PostApiVVersionBookingPayingId(ctx context.Context, version string, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	serverURL, err := url.Parse(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	requestURL, err := serverURL.Parse(fmt.Sprintf("./api/v%s/Booking/paying/%s", url.PathEscape(version), url.PathEscape(id.String())))
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // PostApiVVersionBookingRecoveryExpire ends recycled bookings still in
 // Pending past their recovery window / departure lead as Duplicate; answers
 // the list of bookings it ended.

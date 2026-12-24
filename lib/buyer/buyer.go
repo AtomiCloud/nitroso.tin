@@ -36,7 +36,9 @@ type PurchaseResult struct {
 	KtmbCurrency string
 }
 
-func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, t string) (PurchaseResult, error) {
+// Buy runs the KTMB purchase flow. beforePay is called right before the payment;
+// if it fails, nothing is paid (NotPaidError).
+func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, t string, beforePay func() error) (PurchaseResult, error) {
 
 	sd := time.Duration(c.sleepBuffer) * time.Second
 	c.logger.Info().Msg("Initialize booking...")
@@ -110,10 +112,15 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 	bd2 := passenger.Data.BookingData
 	ud2 := passenger.Data.UserData
 
+	if err = beforePay(); err != nil {
+		c.logger.Error().Err(err).Msg("Not paying: zinc did not confirm the payment may start")
+		return PurchaseResult{}, &NotPaidError{UserData: ud2, BookingData: bd2, Cause: err}
+	}
+
 	pay, err := c.ktmb.Pay(ud2, bd2, "KtmbEWallet", passenger.Data.PaymentAmount)
 	if err != nil {
-		c.logger.Error().Err(err).Msg("Failed to pay")
-		return PurchaseResult{}, err
+		c.logger.Error().Err(err).Msg("No clear answer to the payment")
+		return PurchaseResult{}, &PaymentUnknownError{Cause: err}
 	}
 	if !pay.Status {
 		if matchesConflict(c.revertPatterns, pay.Messages) {
@@ -134,13 +141,13 @@ func (c *Buyer) Buy(userData, bookingData string, p Passenger, direction, date, 
 
 	complete, err := c.ktmb.Complete(ud2, bd3)
 	if err != nil {
-		c.logger.Error().Err(err).Msg("Failed to complete")
-		return PurchaseResult{}, err
+		c.logger.Error().Err(err).Msg("Paid, but no clear answer when completing")
+		return PurchaseResult{}, &PaymentUnknownError{Confirmed: true, Cause: err}
 	}
 	if !complete.Status {
 		e := fmt.Errorf("failed to complete: %+v", complete.Messages)
-		c.logger.Error().Err(e).Strs("errors", complete.Messages).Msg("Failed to complete")
-		return PurchaseResult{}, e
+		c.logger.Error().Err(e).Strs("errors", complete.Messages).Msg("Paid, but KTMB refused to complete")
+		return PurchaseResult{}, &PaymentUnknownError{Confirmed: true, Cause: e}
 	}
 
 	c.logger.Info().Int("sleepDuration", c.sleepBuffer).Msg("Purchase flow completed. Sleeping to prevent overloading...")
