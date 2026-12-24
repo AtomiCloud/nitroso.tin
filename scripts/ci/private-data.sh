@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # private-data.sh <commit>   check everything the commit adds to the clean base
 # private-data.sh --all      check all branches and tags (daily job)
-# Fails on private data. Prints kinds and object ids only: never a value, a file name or a pattern.
+# Fails on private data. Prints kinds only, and object ids outside CI: never a value, a file name or a pattern.
 # PRIVATE_PATTERNS (CI secret, one exact value per line) is optional: the shape rules run without it.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ clean=cedfadcae0497be02ad52190bb73f8031450603c
 if [ "${1:?usage: private-data.sh <commit>|--all}" = --all ]; then tips=(--remotes --tags); else tips=("$1"); fi
 
 shapes=(
-  'gmail address|[A-Za-z0-9._%+-]+@gmail\.com'
+  'gmail address|[A-Za-z0-9._%+-]+@[gG][mM][aA][iI][lL]\.[cC][oO][mM]'
   'phone number|\(?\+(65|60)\)?[ -]?[0-9]{1,4}([ -]?[0-9]{3,4}){2}'
   'passport number|\b[A-Z]([0-9]{7}[A-Z]|[0-9]{8})\b'
   'booking or ticket number|\b[KT]ST[0-9A-Z]{10,}\b'
@@ -26,7 +26,8 @@ dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 bad=0
 report() {
-  echo "::error::$1 in $2"
+  # An object id is enough to read the file on GitHub, even after a clean-up: never in a public log.
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::error::$1 in ${2/#object */a file version (id not shown)}"; else echo "::error::$1 in $2"; fi
   bad=1
 }
 # grep, but a grep error stops the script instead of counting as "no match"
@@ -82,7 +83,7 @@ git cat-file --batch-check='%(objecttype) %(objectname) %(rest)' <"$dir/objects"
 : >"$dir/names"
 while read -r id path; do
   git cat-file blob "$id" >"$dir/data"
-  case "$path" in
+  case "${path,,}" in
   *.tgz | *.tar.gz)
     if tar -tzf "$dir/data" >"$dir/entries" 2>/dev/null && tar -xzOf "$dir/data" >"$dir/open" 2>/dev/null; then
       mv "$dir/open" "$dir/data"
@@ -90,7 +91,7 @@ while read -r id path; do
       if search -qiE '\.(pdf|zip|jar|gz|tgz|bz2|xz|zst|7z|rar)$' "$dir/entries"; then report "archive or PDF inside an archive (this check cannot read it)" "object $id"; fi
     else report "archive that does not open" "object $id"; fi
     ;;
-  *.[pP][dD][fF] | *.[zZ][iI][pP] | *.jar | *.gz | *.bz2 | *.xz | *.zst | *.7z | *.rar)
+  *.pdf | *.zip | *.xlsx | *.docx | *.jar | *.gz | *.bz2 | *.xz | *.zst | *.7z | *.rar)
     report "archive or PDF (this check cannot read it)" "object $id"
     ;;
   esac
@@ -108,5 +109,5 @@ git log --format=%B "${tips[@]}" --not "$clean" >"$dir/messages"
 check "$dir/messages" "a commit message (not shown)"
 
 echo "checked $(wc -l <"$dir/blobs") file versions, $(sed '/^$/d' "$dir/names.sorted" | wc -l) names and $(git rev-list --count "${tips[@]}" --not "$clean") commits against ${#shapes[@]} shapes and $patterns exact values"
-if [ "$bad" = 0 ]; then echo "✅ No private data found"; else echo "Find an object: git log --all --find-object=<object id>"; fi
+if [ "$bad" = 0 ]; then echo "✅ No private data found"; else echo "To see the object ids, run this script with the same argument in a fresh clone. Then: git log --all --find-object=<object id>"; fi
 exit "$bad"
