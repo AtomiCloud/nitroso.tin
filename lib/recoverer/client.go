@@ -3,6 +3,7 @@ package recoverer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,6 +52,8 @@ type Client struct {
 	// walletLow overrides the KTMB wallet-low hold check (tests only); nil =
 	// read the shared flag (lib/walletlow) from main redis
 	walletLow func(ctx context.Context) bool
+	// scanAll overrides the KTMB account scan (tests only); nil = real KTMB
+	scanAll func(ctx context.Context, target time.Time, direction, passport string) ([]foundTicket, error)
 }
 
 func New(k ktmb.Ktmb, s *session.Session, mainRedis, streamRedis *otelredis.OtelRedis,
@@ -135,6 +138,14 @@ func (c *Client) Start(ctx context.Context) error {
 			if drainErr != nil {
 				c.logger.Error().Ctx(ctx).Err(drainErr).Msg("Recoverer drain failed")
 			}
+			// bookings whose buyer died or gave up after the payment started:
+			// the reverter leaves those to us
+			if settleErr := c.SettlePayments(ctx, handled); settleErr != nil {
+				c.logger.Error().Ctx(ctx).Err(settleErr).Msg("Recoverer payment settle failed")
+			}
+			if recheckErr := c.RecheckRefunds(ctx); recheckErr != nil {
+				c.logger.Error().Ctx(ctx).Err(recheckErr).Msg("Recoverer refund recheck failed")
+			}
 			// recycled bookings that never found a seat must still end (as
 			// Duplicate) once their retry window / departure lead runs out,
 			// never wait in Pending for the post-departure refund
@@ -197,8 +208,7 @@ func (c *Client) Drain(ctx context.Context) (map[string]bool, error) {
 			c.logger.Info().Ctx(ctx).Str("bookingId", dto.BookingId).Int("attempts", dto.Attempts).Msg("Processing recover item")
 			pErr := c.ProcessItem(ctx, dto)
 			if pErr != nil {
-				c.logger.Error().Ctx(ctx).Err(pErr).Str("bookingId", dto.BookingId).Msg("Failed to process recover item, requeueing")
-				c.requeue(ctx, dto)
+				c.retry(ctx, dto, pErr, "Failed to process recover item, requeueing")
 			}
 			return nil
 		})
@@ -253,11 +263,79 @@ func (c *Client) Sweep(ctx context.Context, skip map[string]bool) error {
 			// repeated failures escalate to RequireManualIntervention (§5.7)
 			// instead of silently retrying every sweep forever. The live queue
 			// item also makes the next cycle's drain (not the sweep) retry it.
-			c.logger.Error().Ctx(ctx).Err(err).Str("bookingId", dto.BookingId).Msg("Sweep failed to process recovering booking, requeueing with attempt count")
-			c.requeue(ctx, dto)
+			c.retry(ctx, dto, err, "Sweep failed to process recovering booking, requeueing with attempt count")
 		}
 	}
 	return nil
+}
+
+// SettlePayments resolves bookings left in Buying after their KTMB payment
+// started: the buyer pod was killed, or KTMB refused the payment in a way we do
+// not know. The reverter never touches those. One that started a while ago is
+// no live purchase any more, so it is handled like any other recover item.
+func (c *Client) SettlePayments(ctx context.Context, handled map[string]bool) error {
+	bookings, err := c.listByStatus(ctx, "Buying")
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	var due []lib.RecoverDto
+	for _, b := range bookings {
+		dto := ReconstructDto(b)
+		if dto.PaymentStartedAt == nil || c.paymentTooRecent(dto, now) || handled[dto.BookingId] {
+			continue
+		}
+		due = append(due, dto)
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	// a live queue item knows more (ticket numbers, payment accepted): leave it
+	// for the next drain, like the sweep does
+	queued, err := c.queuedBookingIds(ctx)
+	if err != nil {
+		return err
+	}
+	for _, dto := range due {
+		if queued[dto.BookingId] {
+			continue
+		}
+		c.logger.Warn().Ctx(ctx).Str("bookingId", dto.BookingId).Time("paymentStartedAt", *dto.PaymentStartedAt).
+			Msg("Booking still Buying long after its payment started, settling it")
+		handled[dto.BookingId] = true
+		if err := c.ProcessItem(ctx, dto); err != nil {
+			c.retry(ctx, dto, err, "Failed to settle a started payment, requeueing")
+		}
+	}
+	return nil
+}
+
+// RecheckRefunds asks zinc to queue KTMB checks again for refunds that may have
+// left a paid ticket behind and have no clear answer yet (zinc decides which, at
+// most once an hour each). Best effort: a zinc from before this route answers 404.
+func (c *Client) RecheckRefunds(ctx context.Context) error {
+	resp, err := c.zinc.PostApiVVersionBookingKtmbCheckRecheckRefunds(ctx, "1.0")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+		return fmt.Errorf("failed to recheck refunds: status %d: %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+// retry puts an item back on the queue. Waiting (for KTMB's ticket list to catch
+// up, for a newer purchase to end) is not a failure and uses up no attempt.
+func (c *Client) retry(ctx context.Context, dto lib.RecoverDto, err error, msg string) {
+	if errors.Is(err, errPaymentTooRecent) || errors.Is(err, errNewerPurchase) {
+		c.logger.Info().Ctx(ctx).Str("bookingId", dto.BookingId).Str("why", err.Error()).Msg("Recover item has to wait")
+		c.push(ctx, dto)
+		return
+	}
+	c.logger.Error().Ctx(ctx).Err(err).Str("bookingId", dto.BookingId).Msg(msg)
+	c.requeue(ctx, dto)
 }
 
 // ExpireRecovery asks zinc to end every recycled booking still in Pending
@@ -331,7 +409,11 @@ func (c *Client) requeue(ctx context.Context, dto lib.RecoverDto) {
 			return
 		}
 	}
+	c.push(ctx, dto)
+}
 
+// push queues an item as it is
+func (c *Client) push(ctx context.Context, dto lib.RecoverDto) {
 	enc, err := c.encr.EncryptAny(dto)
 	if err != nil {
 		c.logger.Error().Ctx(ctx).Err(err).Str("bookingId", dto.BookingId).Msg("Failed to encrypt recover dto for requeue")

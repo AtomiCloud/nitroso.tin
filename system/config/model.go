@@ -95,9 +95,15 @@ type RecovererConfig struct {
 	// MaxAttempts is how many drain cycles an item may fail before it is
 	// parked as RequireManualIntervention
 	MaxAttempts int
-	// CheckQueueName is the stream-cache list zinc pushes admin "check our
-	// KTMB account" requests to; the recoverer answers each one read-only
-	// (same scan as a recovery, never a transition) between drain ticks.
+	// PaymentSettleMinutes is how long after a KTMB payment started "no ticket
+	// on our account" starts to count (the ticket list can lag), and when a
+	// booking still in Buying is taken over from a dead buyer. Must be longer
+	// than the slowest possible purchase.
+	PaymentSettleMinutes int
+	// CheckQueueName is the stream-cache list zinc pushes "check our KTMB
+	// account" requests to; the recoverer answers each one between drain ticks.
+	// Read-only, except that a check made for a cancel completes the booking
+	// with a live ticket it finds.
 	CheckQueueName string
 	// RepairEnable turns on the missing-ticket repair sweep: each sweep tick
 	// also lists Completed bookings whose ticket file is missing and restores
