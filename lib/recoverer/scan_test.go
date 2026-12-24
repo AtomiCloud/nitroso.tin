@@ -60,6 +60,16 @@ func paginate(bookings []ktmb.TicketListBookingRes, pageSize int) (pageFetcher, 
 	}, &calls
 }
 
+// findTicketIn is what findTicket does with a page fetcher: the first match, else
+// the error that says why there is no answer
+func findTicketIn(fetch pageFetcher, target time.Time, direction, passport string, loc *time.Location) (*foundTicket, error) {
+	matches, err := findTicketsSettled(fetch, target, direction, passport, loc)
+	if len(matches) > 0 {
+		return &matches[0], nil
+	}
+	return nil, err
+}
+
 func TestClassifyDirection(t *testing.T) {
 	cases := []struct {
 		from          string
@@ -480,5 +490,70 @@ func TestFindTicketsInPartialKeepsError(t *testing.T) {
 	got, err := findTicketsIn(fetch, target, "WToJ", "PP1", loc)
 	if err == nil || len(got) != 1 || got[0].BookingNo != "K-DEAD" {
 		t.Fatalf("expected K-DEAD with an inconclusive error, got %+v %v", got, err)
+	}
+}
+
+// A train departs in the middle of the scan: every row moves up by one, and the
+// target's row slides onto a page that was already read. A plain scan then says
+// "no ticket" about a ticket that is there.
+func TestFindTicketsSettledSeesThroughAMovingList(t *testing.T) {
+	loc := sgLoc(t)
+	target := time.Date(2026, 11, 15, 20, 0, 0, 0, loc)
+	var bookings []ktmb.TicketListBookingRes
+	for i := 0; i < 5; i++ {
+		bookings = append(bookings, ticket(fmt.Sprintf("2026-11-15T1%d:00:00", i), "WOODLANDS CIQ", fmt.Sprintf("K%d", i), "T", "OTHER"))
+	}
+	bookings = append(bookings, ticket("2026-11-15T20:00:00", "WOODLANDS CIQ", "K-OWN", "T-OWN", "PP1"),
+		ticket("2026-11-15T21:00:00", "WOODLANDS CIQ", "K7", "T", "OTHER"),
+		ticket("2026-11-15T22:00:00", "WOODLANDS CIQ", "K8", "T", "OTHER"))
+	// the list loses its first row after `every` calls, at most `times` times
+	moving := func(every, times int) pageFetcher {
+		calls, moved := 0, 0
+		return func(page int64) (ktmb.TicketListRes, error) {
+			if calls > 0 && calls%every == 0 && moved < times {
+				moved++
+			}
+			calls++
+			fetch, _ := paginate(bookings[moved:], 1)
+			return fetch(page)
+		}
+	}
+
+	wrongNo := 0
+	for every := 1; every <= 6; every++ {
+		if got, err := findTicketsIn(moving(every, 1), target, "WToJ", "PP1", loc); err == nil && len(got) == 0 {
+			wrongNo++
+		}
+		got, err := findTicketsSettled(moving(every, 1), target, "WToJ", "PP1", loc)
+		if err != nil || len(got) != 1 || got[0].BookingNo != "K-OWN" {
+			t.Fatalf("moved after %d calls: got %+v %v", every, got, err)
+		}
+	}
+	if wrongNo == 0 {
+		t.Fatal("the plain scan was never wrong: this test proves nothing")
+	}
+
+	if got, err := findTicketsSettled(moving(2, 4), target, "WToJ", "PP1", loc); err == nil && len(got) == 0 {
+		t.Fatal("a list that keeps moving must never answer \"no ticket\"")
+	}
+}
+
+func TestFindTicketsSettledOnAQuietList(t *testing.T) {
+	loc := sgLoc(t)
+	target := time.Date(2026, 11, 15, 20, 0, 0, 0, loc)
+	bookings := []ktmb.TicketListBookingRes{ticket("2026-11-15T20:00:00", "WOODLANDS CIQ", "K1", "T1", "OTHER")}
+	fetch, _ := paginate(bookings, 5)
+	if got, err := findTicketsSettled(fetch, target, "WToJ", "PP1", loc); err != nil || len(got) != 0 {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	calls := 0
+	failing := func(page int64) (ktmb.TicketListRes, error) {
+		if calls++; calls > 1 {
+			return ktmb.TicketListRes{}, fmt.Errorf("down")
+		}
+		return fetch(page)
+	}
+	if _, err := findTicketsSettled(failing, target, "WToJ", "PP1", loc); err == nil {
+		t.Fatal("an unconfirmed list must be inconclusive")
 	}
 }

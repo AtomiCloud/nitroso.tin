@@ -96,6 +96,45 @@ verbatim to pin the real text):
 - **zinc complete failure** after a successful buy: retry with backoff (`buyer.completeRetries`);
   on persistent failure, park **with** identifiers.
 
+- **PaymentUnknownError** (no clear answer from `Pay` or `Complete`, or `Complete` says no): KTMB may
+  have taken the money. Park, never release, never put back on sale. See "Unclear payments".
+- **NotPaidError** (zinc did not confirm that the payment may start): nothing was paid, release the hold.
+
+### Unclear payments
+
+Right before `Pay` the buyer calls zinc `POST Booking/paying/{id}` (3 tries). Only a 200 allows the
+payment; a 404 on every try means a zinc from before this route, and the buyer pays as before. zinc stores
+`PaymentStartedAt` on the booking and clears it when the booking is on sale again or a new purchase
+starts. While it is set, helium's reverter cannot touch the booking. Only a real answer moves it on:
+
+| Lost answer at          | Paid?   | What happens                                                     |
+| ----------------------- | ------- | ---------------------------------------------------------------- |
+| BookStart, SetPassenger | no      | stays `Buying` without a payment start; the reverter recycles it |
+| Pay                     | unknown | parked with `paymentStartedAt`                                   |
+| Complete                | yes     | parked with `paymentConfirmed`                                   |
+| PrintTicket             | yes     | parked with the ticket numbers                                   |
+| pod killed after paying | unknown | stays `Buying`; `SettlePayments` takes it over                   |
+
+The recoverer then scans our KTMB account (§5). A live ticket is attached at any time. "No ticket" only
+counts once the whole list was read and `recoverer.paymentSettleMinutes` (10) have passed since the
+payment started, because KTMB's list can lag; until then the item waits without using up an attempt.
+After that: back to `Pending`, or `manual-intervention` if KTMB had accepted the payment. It never
+ends as a `Duplicate` refund for lack of budget. If the queue item is lost, zinc still knows the
+payment start but not `paymentConfirmed`; KTMB's duplicate-passport check is the last guard then.
+
+A queue item is the only record of a payment once an admin reverts the booking by force, so it is never
+just dropped: with ticket numbers it still completes the booking; without them the recoverer looks for the
+ticket first; it waits while a newer purchase of the booking can still be running; and if the booking was refunded
+meanwhile it asks zinc for a KTMB check, so staff hear about a ticket to give back.
+
+"No ticket" also needs a list that did not move: the first page is read again after the scan, and a list
+that changed is scanned once more, then counts as inconclusive.
+
+**Rolling tin back:** an older recoverer does not look for `Buying` bookings with a payment start, and the
+reverter leaves them alone. zinc logs an error every 5 minutes ("still Buying over 30 minutes after their
+KTMB payment started") while there are any. For each: `POST Booking/recovering/{id}` as admin; the old
+recoverer then settles it on its next sweep.
+
 `park()` ordering (durability-critical):
 
 1. Push the encrypted `RecoverDto` onto the `recover` queue **with retry** — this is the sole
@@ -155,7 +194,7 @@ A recycled booking only re-buys when the reserver reserves a seat for it:
   still `Pending` past their window / departure lead as `Duplicate` (same refund), so a
   booking that never finds a seat is not left for the post-departure refund.
 
-### Admin KTMB account check (read-only)
+### KTMB account check
 
 argon's booking page (admin) → zinc `POST Booking/{id}/ktmb-check` stores a `Pending`
 check and pushes `{checkId, bookingId}` onto the stream-cache list `checkQueueName`
@@ -163,7 +202,17 @@ check and pushes `{checkId, bookingId}` onto the stream-cache list `checkQueueNa
 `scanOurAccount` + `claimant` code the decision tree uses (Found + KTMB booking/ticket no +
 claiming booking / NotFound / Departed / Error), and writes it back via
 `POST Booking/ktmb-check/{checkId}/result`. argon polls `GET Booking/{id}/ktmb-check`. A
-check never completes, refunds, recycles or marks anything.
+check never refunds, recycles or marks anything.
+
+Two cases decide about money (zinc accepts any fresh "no" for a refund, whoever asked), so there only a
+ticket that KTMB still prints counts, and anything unclear is an `Error`, never a "no":
+
+- **a booking in `RequireManualIntervention`**: with `attach: true` (a cancel asked for the check) a live
+  ticket that no other booking records completes the booking; otherwise it is only reported.
+- **a booking that was already refunded**: `Found` tells staff to give the ticket back at KTMB.
+
+Every drain tick also calls zinc `POST Booking/ktmb-check/recheck-refunds`: zinc queues a check again, at
+most once an hour each, for refunds that may have left a paid ticket behind and have no clear answer yet.
 
 ### Missing-ticket repair sweep (`Repair`, after each `Sweep`)
 
