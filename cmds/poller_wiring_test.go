@@ -2,6 +2,7 @@ package cmds
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -112,6 +113,37 @@ func TestSealSessionsSwitchReachesTheJobCreator(t *testing.T) {
 		}
 		if !seal && (!strings.HasPrefix(s.Token, "token-of-") || s.Sealed != "" || s.Account != "" || s.AccountFp != "") {
 			t.Fatalf("switch off: the plain token only, got %+v", s)
+		}
+	}
+}
+
+// The poller never reads the enricher's or the buyer's settings (the placeholder email and contact
+// number of a rewritten settings.yaml must not matter to it): whatever those hold, nothing of them
+// reaches a pollee Job.
+func TestPollerJobHoldsNothingOfEnricherOrBuyerSettings(t *testing.T) {
+	w := newWiring(t, true, true)
+	w.state.Config.Enricher.Email = "canary-enricher@example.invalid"
+	w.state.Config.Enricher.Password = "canary-enricher-password"
+	w.state.Config.Buyer.ContactNumber = "canary-contact"
+	w.seed(t)
+	m, l := w.redises()
+	p := newTokenPool(w.state, m, l)
+	h := newHeliumJobCreator(w.state, nil, "pod", "uid", p)
+	acct, err := p.PickAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.PollSetting(acct, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, canary := range []string{"canary-enricher", "canary-contact"} {
+		if strings.Contains(string(b), canary) {
+			t.Fatalf("the poller used %q", canary)
 		}
 	}
 }
