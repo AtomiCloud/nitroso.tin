@@ -110,7 +110,7 @@ func startReserverWith(t *testing.T, k *fakeKtmb, mr *miniredis.Miniredis, deman
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	logger := zerolog.Nop()
+	logger := zerolog.New(&reserverLog)
 	rds := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rds.Close() })
 	r := &rig{diffs: make(chan Diff), counts: make(chan Count)}

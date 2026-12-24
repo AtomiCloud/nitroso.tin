@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmb"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"github.com/AtomiCloud/nitroso-tin/lib/session"
 	"github.com/rs/zerolog"
 	ti "time"
@@ -46,8 +47,8 @@ func (c *Client) FindContext(ctx context.Context, userData, dir string, date str
 		return FindRes{}, err
 	}
 	if !all.Status {
-		c.logger.Error().Strs("errors", all.Messages).Msg("Failed to get all station")
-		return FindRes{}, fmt.Errorf("failed to get all station: %v", all.Messages)
+		c.logger.Error().Strs("errors", safelog.Refusals(all.Messages)).Msg("Failed to get all station")
+		return FindRes{}, fmt.Errorf("failed to get all station: %v", safelog.Refusals(all.Messages))
 	}
 
 	jId := "37500"
@@ -92,8 +93,8 @@ func (c *Client) FindContext(ctx context.Context, userData, dir string, date str
 	}
 
 	if !stations.Status {
-		c.logger.Error().Strs("errors", stations.Messages).Msg("Failed to search station")
-		return FindRes{}, fmt.Errorf("failed to search station: %v", stations.Messages)
+		c.logger.Error().Strs("errors", safelog.Refusals(stations.Messages)).Msg("Failed to search station")
+		return FindRes{}, fmt.Errorf("failed to search station: %v", safelog.Refusals(stations.Messages))
 	}
 
 	if err := sleepContext(ctx, 2*ti.Second); err != nil {
@@ -106,8 +107,8 @@ func (c *Client) FindContext(ctx context.Context, userData, dir string, date str
 	}
 
 	if !trip.Status {
-		c.logger.Error().Strs("errors", trip.Messages).Msg("Failed to get trips")
-		return FindRes{}, fmt.Errorf("failed to get trips: %v", trip.Messages)
+		c.logger.Error().Strs("errors", safelog.Refusals(trip.Messages)).Msg("Failed to get trips")
+		return FindRes{}, fmt.Errorf("failed to get trips: %v", safelog.Refusals(trip.Messages))
 	}
 
 	td := ""
