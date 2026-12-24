@@ -160,17 +160,17 @@ func (l logoutCached) isMine(n int, token string) (bool, string) {
 	var answered []string
 	empty := false
 	if err == nil && res.Status {
-		answered = emails(string(res.Data))
+		answered = emails(plain(res.Data))
 		// a pointer: a count that is missing is not the same as zero
 		var list struct {
 			TotalCount *int64            `json:"totalCount"`
 			Bookings   []json.RawMessage `json:"bookings"`
 		}
-		_ = json.Unmarshal(res.Data, &list)
+		decoded := json.Unmarshal(res.Data, &list)
 		if list.TotalCount != nil {
 			line = line.Int64("upcomingBookings", *list.TotalCount)
 		}
-		empty = list.TotalCount != nil && *list.TotalCount == 0 && len(list.Bookings) == 0
+		empty = decoded == nil && list.TotalCount != nil && *list.TotalCount == 0 && len(list.Bookings) == 0
 		line = line.Str("ktmb", "accepts it").Int("bookingsInTheAnswer", len(list.Bookings)).Bool("provenEmpty", empty).Strs("accountsInTheAnswer", masked(answered))
 	} else if err == nil {
 		line = line.Str("ktmb", "refuses it").Strs("messages", res.Messages)
@@ -216,6 +216,15 @@ func (l logoutCached) end(token string) (err error) {
 // fingerprint tells two tokens apart, nobody can get the token back from it
 func fingerprint(token string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(token)))[:8]
+}
+
+// plain writes an answer without escapes, so that an address in it is always recognised
+func plain(raw json.RawMessage) string {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return string(raw)
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 // readable is the token as it is, and every part of it that is base64

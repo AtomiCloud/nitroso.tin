@@ -107,13 +107,21 @@ func (k *Ktmb) Login(email string, password string) (GenericRes[LoginRes], error
 // Always call after a manual poll/booking flow to free the single-session lock
 // (KTMB allows only one active session per account).
 func (k *Ktmb) Logout(userData string) (GenericRes[*interface{}], error) {
-	client := NewHttp[string, GenericRes[*interface{}]](k.NewApi())
-	r, err := client.Send("POST", "v1/account/Logout", map[string]string{
-		"userData": userData,
-	})
-	if err != nil {
-		k.logger.Error().Err(err).Msg("Failed to logout")
-		return GenericRes[*interface{}]{}, err
+	client := NewHttp[map[string]string, GenericRes[*interface{}]](k.NewApi())
+	var r GenericRes[*interface{}]
+	// KTMB refuses an empty body ("A non-empty request body is required.", 2026-12-23). Whether it
+	// wants anything in it is not known, so the token goes into the body only if {} is refused.
+	for _, body := range []map[string]string{{}, {"userData": userData}} {
+		var err error
+		r, err = client.SendWith("POST", "v1/account/Logout", body, map[string]string{"userData": userData})
+		if err != nil {
+			k.logger.Error().Err(err).Msg("Failed to logout")
+			return GenericRes[*interface{}]{}, err
+		}
+		if r.Status {
+			break
+		}
+		k.logger.Warn().Strs("messages", r.Messages).Int("bodyFields", len(body)).Msg("KTMB refused the logout")
 	}
 	return r, nil
 }
