@@ -1,3 +1,15 @@
+## [1.64.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.63.0...v1.64.0) (2026-12-24)
+
+
+### 📜 Documentation 📜
+
+* KTMB session operating rules ([#74](https://github.com/AtomiCloud/nitroso.tin/issues/74)) ([80e20d6](https://github.com/AtomiCloud/nitroso.tin/commit/80e20d625e042a15c0ddb52a67baa8bd0d655440))
+
+
+### 🧪 Tests 🧪
+
+* **buyer:** use a made-up passport number in the duplicate-passport samples ([#75](https://github.com/AtomiCloud/nitroso.tin/issues/75)) ([0bbbd72](https://github.com/AtomiCloud/nitroso.tin/commit/0bbbd72c496a86041ddc664ea607362f1d6e4853))
+
 ## [1.63.0](https://github.com/AtomiCloud/nitroso.tin/compare/v1.62.0...v1.63.0) (2026-12-24)
 
 
