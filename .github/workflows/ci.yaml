@@ -33,8 +33,26 @@ jobs:
       - name: Run pre-commit
         run: nix develop .#ci -c ./scripts/ci/pre-commit.sh
 
+  private-data:
+    name: Private Data Check
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan everything since the clean base
+        run: ./scripts/ci/private-data.sh "$HEAD"
+        env:
+          HEAD: ${{ github.sha }}
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+
   build:
     name: Build Docker
+    needs:
+      - private-data
     permissions:
       contents: read
       id-token: write
@@ -84,6 +102,7 @@ jobs:
     name: Semantic Release
     needs:
       - precommit
+      - private-data
       - build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
