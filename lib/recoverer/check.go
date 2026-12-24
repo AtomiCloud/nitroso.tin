@@ -161,6 +161,10 @@ func (c *Client) checkLive(ctx context.Context, dto lib.RecoverDto, target time.
 			continue
 		}
 		if err := c.completeBooking(ctx, dto.BookingId, m.BookingNo, m.TicketNo, pdf); err != nil {
+			// refunded while we were looking: the ticket must be reported, not lost
+			if b, status, e := c.getBooking(ctx, dto.BookingId); e == nil && status == http.StatusOK && refundedStatuses[lib.Deref(b.Principal.Status)] {
+				return res
+			}
 			return failed("KTMB holds ticket %s, but completing the booking with it failed: %v", m.BookingNo, err)
 		}
 		c.logger.Warn().Ctx(ctx).Str("bookingId", dto.BookingId).Str("ktmbBookingNo", m.BookingNo).

@@ -143,6 +143,9 @@ func (c *Client) Start(ctx context.Context) error {
 			if settleErr := c.SettlePayments(ctx, handled); settleErr != nil {
 				c.logger.Error().Ctx(ctx).Err(settleErr).Msg("Recoverer payment settle failed")
 			}
+			if recheckErr := c.RecheckRefunds(ctx); recheckErr != nil {
+				c.logger.Error().Ctx(ctx).Err(recheckErr).Msg("Recoverer refund recheck failed")
+			}
 			// recycled bookings that never found a seat must still end (as
 			// Duplicate) once their retry window / departure lead runs out,
 			// never wait in Pending for the post-departure refund
@@ -307,11 +310,27 @@ func (c *Client) SettlePayments(ctx context.Context, handled map[string]bool) er
 	return nil
 }
 
-// retry puts an item back on the queue. Waiting for KTMB's ticket list to catch
-// up is not a failure and uses up no attempt.
+// RecheckRefunds asks zinc to queue KTMB checks again for refunds that may have
+// left a paid ticket behind and have no clear answer yet (zinc decides which, at
+// most once an hour each). Best effort: a zinc from before this route answers 404.
+func (c *Client) RecheckRefunds(ctx context.Context) error {
+	resp, err := c.zinc.PostApiVVersionBookingKtmbCheckRecheckRefunds(ctx, "1.0")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+		return fmt.Errorf("failed to recheck refunds: status %d: %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+// retry puts an item back on the queue. Waiting (for KTMB's ticket list to catch
+// up, for a newer purchase to end) is not a failure and uses up no attempt.
 func (c *Client) retry(ctx context.Context, dto lib.RecoverDto, err error, msg string) {
-	if errors.Is(err, errPaymentTooRecent) {
-		c.logger.Info().Ctx(ctx).Str("bookingId", dto.BookingId).Msg("Payment started too recently to trust an empty ticket list, waiting")
+	if errors.Is(err, errPaymentTooRecent) || errors.Is(err, errNewerPurchase) {
+		c.logger.Info().Ctx(ctx).Str("bookingId", dto.BookingId).Str("why", err.Error()).Msg("Recover item has to wait")
 		c.push(ctx, dto)
 		return
 	}

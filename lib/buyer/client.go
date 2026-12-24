@@ -331,6 +331,7 @@ var startPaymentTimeout = 10 * time.Second
 // error means: do not pay.
 func (c *Client) startPayment(ctx context.Context, id openapi_types.UUID) (paymentStart, error) {
 	var lastErr error
+	missing := 0
 	for attempt := 0; attempt < startPaymentAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(baseDelay)
@@ -341,9 +342,13 @@ func (c *Client) startPayment(ctx context.Context, id openapi_types.UUID) (payme
 			return paymentStart{At: at, Stamped: true}, nil
 		case err == nil && (status == http.StatusNotFound || status == http.StatusMethodNotAllowed):
 			// a zinc from before this route (the booking itself was just marked
-			// Buying, so it exists): pay as before
-			c.logger.Warn().Ctx(ctx).Str("bookingId", id.String()).Msg("zinc cannot store the payment start yet, paying without it")
-			return paymentStart{At: time.Now()}, nil
+			// Buying, so it exists). A gateway can answer 404 too while zinc
+			// restarts, so only believe it when every attempt says so
+			if missing++; missing == startPaymentAttempts {
+				c.logger.Warn().Ctx(ctx).Str("bookingId", id.String()).Msg("zinc cannot store the payment start yet, paying without it")
+				return paymentStart{At: time.Now()}, nil
+			}
+			err = fmt.Errorf("zinc has no route for the payment start: status %d", status)
 		case err == nil && status < http.StatusInternalServerError:
 			// zinc says no (e.g. the booking is not Buying any more): final
 			return paymentStart{}, fmt.Errorf("zinc refused the payment start: status %d", status)

@@ -317,6 +317,23 @@ func TestNoPaymentWithoutZincsYes(t *testing.T) {
 	}
 }
 
+// a gateway answers 404 while zinc restarts: that is no "old zinc", and the
+// booking must get its stamp
+func TestAPassing404IsRetriedNotPaidWithoutAStamp(t *testing.T) {
+	h := &buyHarness{paying: []int{404, 404, 200}, ktmb: map[string]string{stepPay: "lost"}}
+	if err := h.buy(t); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.parked(t); len(p) != 1 || !p[0].PaymentStamped {
+		t.Fatalf("want a stamped item, got %d items", len(p))
+	}
+	h = &buyHarness{paying: []int{404, 500, 404}}
+	var notPaid *NotPaidError
+	if err := h.buy(t); !errors.As(err, &notPaid) {
+		t.Fatalf("want NotPaidError, got %v", err)
+	}
+}
+
 func TestPaymentStartIsRetried(t *testing.T) {
 	h := &buyHarness{paying: []int{0, 503, 200}}
 	if err := h.buy(t); err != nil {
@@ -333,7 +350,7 @@ func TestOldZincWithoutTheRouteStillSells(t *testing.T) {
 	if err := h.buy(t); err != nil {
 		t.Fatal(err)
 	}
-	if h.count("ktmb "+stepPay) != 1 || h.count("complete") != 1 {
+	if h.count("paying") != startPaymentAttempts || h.count("ktmb "+stepPay) != 1 || h.count("complete") != 1 {
 		t.Fatalf("got %v", h.seen())
 	}
 

@@ -35,6 +35,10 @@ var terminalStatuses = map[string]bool{
 // that its list may not show it yet
 var errPaymentTooRecent = errors.New("payment started too recently to trust an empty KTMB ticket list")
 
+// errNewerPurchase: the booking went back on sale and is being bought again right
+// now, so this item of an earlier attempt must wait for that purchase to end
+var errNewerPurchase = errors.New("a newer purchase of this booking is running")
+
 // defaultPaymentSettle applies when Recoverer.PaymentSettleMinutes is unset
 const defaultPaymentSettle = 10 * time.Minute
 
@@ -78,19 +82,14 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 
 	// already resolved elsewhere, or already parked for a human — nothing to do
 	if terminalStatuses[bookStatus] {
+		if refundedStatuses[bookStatus] && paymentUnclear(dto) {
+			// the money went back while we may hold a paid ticket: a check answers
+			// that, and zinc tells staff to give the ticket back if there is one
+			l.Error().Str("status", bookStatus).Str("ktmbBookingNo", dto.BookingNo).Msg("Booking was refunded but KTMB may have been paid for it, asking for a KTMB check")
+			return c.requestCheck(ctx, dto.BookingId)
+		}
 		l.Info().Str("status", bookStatus).Msg("Booking already resolved or parked, dropping recover item")
 		return nil
-	}
-
-	stamp := booking.Principal.PaymentStartedAt
-	if dto.PaymentStamped && (bookStatus == "Pending" || bookStatus == "Buying") && !samePayment(stamp, dto.PaymentStartedAt) {
-		// that attempt was settled and the booking went back on sale (and may be
-		// in a new purchase right now): this item is out of date
-		l.Info().Str("status", bookStatus).Msg("The payment of this recover item was already settled, dropping it")
-		return nil
-	}
-	if stamp != nil {
-		dto.PaymentStartedAt = stamp
 	}
 
 	// legacy corruption (booking rolled back to a non-completed status after its
@@ -101,6 +100,26 @@ func (c *Client) ProcessItem(ctx context.Context, dto lib.RecoverDto) error {
 		l.Error().Str("bookingNo", *booking.Principal.BookingNo).
 			Msg("Booking has a captured ticket but non-completed status (legacy corruption), parking for manual intervention")
 		return c.markManualIntervention(ctx, dto.BookingId)
+	}
+
+	// the booking can be back on sale, or in a newer purchase, while we still hold
+	// an item of an attempt that may be paid: an admin reverted it by force, or
+	// zinc lost the payment start (rolled back). The item is the only record of
+	// that payment, so it is never just dropped
+	stamp := booking.Principal.PaymentStartedAt
+	earlier := bookStatus == "Buying" && dto.PaymentStamped && !samePayment(stamp, dto.PaymentStartedAt)
+	if bookStatus == "Pending" && paymentUnclear(dto) || earlier {
+		if dto.BookingNo != "" && dto.TicketNo != "" {
+			l.Warn().Str("bookingNo", dto.BookingNo).Msg("Booking is on sale but its ticket is paid, force completing")
+			return c.forceComplete(ctx, dto.BookingId, dto.BookingNo, dto.TicketNo)
+		}
+		if earlier {
+			return errNewerPurchase
+		}
+		return c.settleOnSale(ctx, l, dto)
+	}
+	if stamp != nil {
+		dto.PaymentStartedAt = stamp
 	}
 
 	// the buyer queues the recover record first and transitions best-effort, so
@@ -181,6 +200,31 @@ func (c *Client) settleNoTicket(ctx context.Context, l zerolog.Logger, dto lib.R
 	}
 	l.Warn().Msg("KTMB holds no ticket for this booking, putting it back on sale")
 	return c.recycleOrDuplicate(ctx, l, dto.BookingId, false)
+}
+
+// settleOnSale looks for the ticket of a possibly paid attempt of a booking that
+// is already back on sale: attach it if it is there, else nothing is left to do
+func (c *Client) settleOnSale(ctx context.Context, l zerolog.Logger, dto lib.RecoverDto) error {
+	target, err := time.ParseInLocation(zincDateTimeLayout, dto.Date+" "+dto.Time, c.loc)
+	if err != nil || target.Before(time.Now().In(c.loc)) {
+		l.Error().Msg("Cannot look for the ticket of a possibly paid booking (departed), parking for manual intervention")
+		return c.markManualIntervention(ctx, dto.BookingId)
+	}
+	switch res := c.checkLive(ctx, dto, target, true); res.Status {
+	case CheckFound:
+		return nil
+	case CheckNotFound:
+		if c.paymentTooRecent(dto, time.Now()) {
+			return errPaymentTooRecent
+		}
+		if dto.PaymentConfirmed {
+			return c.settleNoTicket(ctx, l, dto)
+		}
+		l.Info().Msg("KTMB holds no ticket for the earlier attempt, the booking stays on sale")
+		return nil
+	default:
+		return errors.New(res.Error)
+	}
 }
 
 // resolveFound decides what to do with the tickets for this passenger+slot
@@ -718,6 +762,30 @@ func (c *Client) getBooking(ctx context.Context, bookingId string) (*zinc.Bookin
 		return nil, resp.StatusCode, err
 	}
 	return &booking, resp.StatusCode, nil
+}
+
+// requestCheck asks zinc for a KTMB check of the booking (answered from the check queue)
+func (c *Client) requestCheck(ctx context.Context, bookingId string) error {
+	id, err := uuid.Parse(bookingId)
+	if err != nil {
+		return err
+	}
+	resp, err := c.zinc.PostApiVVersionBookingIdKtmbCheck(ctx, "1.0", id)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusForbidden, http.StatusNotFound:
+		// a zinc that does not let us ask yet: retrying cannot help
+		c.logger.Error().Ctx(ctx).Str("bookingId", bookingId).Int("status", resp.StatusCode).Msg("zinc refused the KTMB check of a refunded booking, a human must look")
+		return nil
+	default:
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("failed to request a KTMB check: status %d: %s", resp.StatusCode, string(body))
+	}
 }
 
 func (c *Client) markRecovering(ctx context.Context, bookingId string) error {
