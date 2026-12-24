@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	u "net/url"
 	"strings"
 	"sync"
@@ -19,6 +20,8 @@ type WarmConfig struct {
 	PoolSize     int
 	IntervalMs   int
 	DnsRefreshMs int
+	// Fill makes sure that the pool really holds PoolSize connections, from the start on
+	Fill bool
 	// FastTls offers KTMB only the quick key exchange curves (see fastTLS). It does not need the pool.
 	FastTls bool
 }
@@ -189,11 +192,14 @@ type warmer struct {
 	urls     []string
 	size     int
 	interval time.Duration
+	fill     bool
 	logger   *zerolog.Logger
 }
 
 func (w *warmer) loop(ctx context.Context) {
-	w.warm(ctx) // warm immediately at startup
+	if !w.fill { // otherwise startWarmPool has done it
+		w.warm(ctx, 0)
+	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
 	for {
@@ -201,19 +207,44 @@ func (w *warmer) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.warm(ctx)
+			w.warm(ctx, fillAgain)
 		}
 	}
 }
 
-func (w *warmer) warm(ctx context.Context) {
+// How long the warming requests wait for each other. At the start nothing else
+// needs the connections yet. Later a burst may, so they are held only briefly.
+const (
+	fillAtStart = 3 * time.Second
+	fillAgain   = 100 * time.Millisecond
+	startLimit  = 5 * time.Second
+)
+
+// warm sends size requests per host. With w.fill none of them goes out before every
+// one has a connection of its own (or limit is over): otherwise a quick answer frees a
+// connection for the next request, and the pool ends up smaller than size.
+func (w *warmer) warm(ctx context.Context, limit time.Duration) {
 	var wg sync.WaitGroup
 	for _, url := range w.urls {
+		fillCtx, stop := context.WithTimeout(ctx, limit)
+		defer stop()
+		var missing sync.WaitGroup
+		missing.Add(w.size)
+		go func() { missing.Wait(); stop() }()
 		for i := 0; i < w.size; i++ {
 			wg.Add(1)
 			go func(url string) {
 				defer wg.Done()
-				req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+				arrived := sync.OnceFunc(missing.Done)
+				defer arrived() // no connection at all: the others must not wait for it
+				reqCtx := ctx
+				if w.fill {
+					reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+						arrived()
+						<-fillCtx.Done()
+					}})
+				}
+				req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, url, nil)
 				if err != nil {
 					return
 				}
@@ -240,7 +271,14 @@ func startWarmPool(ctx context.Context, client *http.Client, dc *dnsCache, apiUr
 		urls:     dedupe([]string{rootURL(apiUrl), rootURL(appUrl)}),
 		size:     warm.PoolSize,
 		interval: warm.interval(),
+		fill:     warm.Fill,
 		logger:   logger,
+	}
+	if warm.Fill {
+		// before the first burst; a slow or dead KTMB holds the start up for startLimit at most
+		startCtx, stop := context.WithTimeout(ctx, startLimit)
+		defer stop()
+		w.warm(startCtx, fillAtStart)
 	}
 	go w.loop(ctx)
 

@@ -162,6 +162,9 @@ type KtmbConfig struct {
 	// DnsRefreshMs is how often the background resolver re-resolves KTMB hosts
 	// (default 60000 when WarmPoolSize > 0).
 	DnsRefreshMs int
+	// FillWarmPool makes sure that the warm pool of the reserver really holds WarmPoolSize
+	// connections, and fills it before the reserver starts
+	FillWarmPool bool
 	// FastTls makes the reserver offer KTMB only the P-256 and X25519 curves: one round trip and
 	// about a third of the CPU for a new connection. Falls back to Go's list if KTMB refuses.
 	FastTls bool
