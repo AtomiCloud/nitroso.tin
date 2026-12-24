@@ -10,6 +10,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/lib/encryptor"
 	"github.com/AtomiCloud/nitroso-tin/lib/otelredis"
 	"github.com/AtomiCloud/nitroso-tin/lib/reserver"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"github.com/AtomiCloud/nitroso-tin/lib/walletlow"
 	"github.com/AtomiCloud/nitroso-tin/lib/zinc"
 	"github.com/AtomiCloud/nitroso-tin/system/config"
@@ -220,7 +221,7 @@ func (c *Client) buy(ctx context.Context, direction, date, t, userData, bookingD
 	er := json.Unmarshal(content, &data)
 	if er != nil {
 		c.logger.Error().Err(er).
-			Str("content", string(content)).
+			Str("content", safelog.Body(content)).
 			Msg("Failed to decode response from CDC endpoint")
 		return er
 	}
@@ -552,7 +553,7 @@ func (c *Client) release(userData, bookingData string) error {
 	// KTMB answers a refused cancel with HTTP 2xx + Status=false (same rule as
 	// the prober); that reservation is still alive, so it is not "released"
 	if !res.Status {
-		return fmt.Errorf("KTMB refused to cancel the reservation: %v", res.Messages)
+		return fmt.Errorf("KTMB refused to cancel the reservation: %v", safelog.Refusals(res.Messages))
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package recoverer
 import (
 	"context"
 	"fmt"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"strings"
 	"time"
 
@@ -269,7 +270,7 @@ func (c *Client) listPage(userData string, page int64) (ktmb.TicketListRes, erro
 		return ktmb.TicketListRes{}, err
 	}
 	if !res.Status {
-		return ktmb.TicketListRes{}, fmt.Errorf("failed to list tickets (page %d): %+v", page, res.Messages)
+		return ktmb.TicketListRes{}, fmt.Errorf("failed to list tickets (page %d): %+v", page, safelog.Refusals(res.Messages))
 	}
 	return res.Data, nil
 }

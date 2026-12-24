@@ -8,6 +8,7 @@ import (
 	"github.com/AtomiCloud/nitroso-tin/lib/enricher"
 	"github.com/AtomiCloud/nitroso-tin/lib/ktmb"
 	"github.com/AtomiCloud/nitroso-tin/lib/otelredis"
+	"github.com/AtomiCloud/nitroso-tin/lib/safelog"
 	"github.com/AtomiCloud/nitroso-tin/system/config"
 	"github.com/AtomiCloud/nitroso-tin/system/telemetry"
 	"github.com/rs/zerolog"
@@ -352,7 +353,7 @@ func (c *Client) reserve(ctx context.Context, arm, direction, date, t, userData,
 	}
 	if !reserve.Status {
 		e := fmt.Errorf("failed to reserve")
-		c.logger.Error().Err(e).Str("arm", arm).Strs("errors", reserve.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
+		c.logger.Error().Err(e).Str("arm", arm).Strs("errors", safelog.Refusals(reserve.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Failed to reserve")
 		return e
 	}
 
@@ -405,7 +406,7 @@ func (c *Client) reserve(ctx context.Context, arm, direction, date, t, userData,
 		return err
 	}
 	queued = true
-	c.logger.Info().Str("arm", arm).Str("rediscmd", add.String()).Msg("added to queue")
+	c.logger.Info().Str("arm", arm).Str("queue", c.stream.Reserver).Int64("queueLength", add.Val()).Msg("added to queue")
 	return nil
 }
 
@@ -424,7 +425,7 @@ func (c *Client) giveBackIfNotNeeded(ctx context.Context, direction, date, t, us
 	res, err := c.ktmb.CancelContext(cctx, userData, bookingData)
 	if err != nil || !res.Status {
 		// it stays off the list: KTMB may have cancelled it, and a dead seat must never count
-		c.logger.Warn().Ctx(ctx).Err(err).Strs("errors", res.Messages).Str("date", date).Str("time", t).Str("dir", direction).Msg("Could not give back a seat nobody needs, leaving it to the buyer")
+		c.logger.Warn().Ctx(ctx).Err(err).Strs("errors", safelog.Refusals(res.Messages)).Str("date", date).Str("time", t).Str("dir", direction).Msg("Could not give back a seat nobody needs, leaving it to the buyer")
 		return false
 	}
 	c.logger.Info().Ctx(ctx).Str("arm", armNew).Int("demand", demand).Str("date", date).Str("time", t).Str("dir", direction).Msg("Seat not needed, given back at once")

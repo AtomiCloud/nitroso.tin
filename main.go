@@ -198,7 +198,6 @@ func main() {
 
 					state.Logger.Info().
 						Str("endpoint", endpoint).
-						Str("DescopeId", state.Config.Auth.Descope.DescopeId).
 						Msg("Starting manual buy")
 
 					path := context.Args()

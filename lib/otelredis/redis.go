@@ -87,7 +87,7 @@ func (r OtelRedis) QueuePush(ctx context.Context, tracer trace.Tracer, queue str
 		return nil, err
 	}
 
-	childSpan.SetAttributes(attribute.String("message", string(messageJson)))
+	childSpan.SetAttributes(attribute.Int("message.size", len(messageJson)))
 
 	// Return the command's own error, not a bare nil: go-redis stores execution
 	// errors (connection refused, context cancel, READONLY during failover) on
@@ -189,7 +189,7 @@ func (r OtelRedis) StreamAdd(ctx context.Context, tracer trace.Tracer, stream st
 		return nil, err
 	}
 
-	childSpan.SetAttributes(attribute.String("message", string(messageJson)))
+	childSpan.SetAttributes(attribute.Int("message.size", len(messageJson)))
 	childSpan.SetAttributes(attribute.String("context", string(contextJson)))
 
 	return r.XAdd(ctx, &redis.XAddArgs{
@@ -309,7 +309,7 @@ func (r OtelRedis) Pub(ctx context.Context, tracer trace.Tracer, logger zerolog.
 	if err != nil {
 		return nil, err
 	}
-	childSpan.SetAttributes(attribute.String("message", string(marshal)))
+	childSpan.SetAttributes(attribute.Int("message.size", len(marshal)))
 	return r.Publish(ctx, channel, string(marshal)), nil
 }
 

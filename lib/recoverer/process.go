@@ -407,13 +407,15 @@ func isPDF(b []byte) bool {
 	return bytes.HasPrefix(b, []byte("%PDF-"))
 }
 
-// preview returns a short, printable prefix of a non-PDF body for logs
+// preview says what KTMB answered instead of a PDF, without anything personal
 func preview(b []byte) string {
-	const max = 160
-	if len(b) > max {
-		b = b[:max]
+	var answer struct {
+		Messages []string `json:"messages"`
 	}
-	return strings.ToValidUTF8(string(b), "?")
+	if err := json.Unmarshal(b, &answer); err == nil && len(answer.Messages) > 0 {
+		return strings.Join(safelog.Refusals(answer.Messages), " | ")
+	}
+	return safelog.Body(b)
 }
 
 func (c *Client) completeBooking(ctx context.Context, bookingId, bookingNo, ticketNo string, pdf []byte) error {
